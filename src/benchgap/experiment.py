@@ -1,0 +1,121 @@
+"""Which searches each stage runs, in what order, and where capacities are stored."""
+
+from __future__ import annotations
+
+import json
+import math
+import random
+from pathlib import Path
+from typing import Any
+
+from .runner import Runner, Spec
+from .search import SearchResult, find_capacity
+from .workloads import CLOSED_LOOP, WORKLOADS
+
+STAGES = ("pilot", "main", "windows", "sensitivity")
+
+
+def stage_jobs(cfg: dict[str, Any], stage: str) -> list[tuple[str, str]]:
+    """(workload, window) pairs, shuffled so slow drift does not hit one workload."""
+    extra = [f"w{i}" for i in range(1, cfg["trace"]["num_windows"])]
+    jobs = {
+        "pilot": [("baseline", "w0"), ("C", "w0")],
+        "main": [(w, "w0") for w in WORKLOADS],
+        "windows": [(w, win) for win in extra for w in WORKLOADS],
+        "sensitivity": [("baseline-low", "w0"), ("baseline-high", "w0"),
+                        ("baseline", "bursty"), ("B", "bursty")],
+    }[stage]
+    if stage != "pilot":
+        random.Random(f"{cfg['seed']}-{stage}").shuffle(jobs)
+    return jobs
+
+
+def capacity_file(results: str | Path, experiment: str, workload: str, window: str) -> Path:
+    return Path(results) / "capacity" / experiment / f"{window}__{workload}.json"
+
+
+def load_capacities(results: str | Path, experiment: str) -> dict[tuple[str, str], dict]:
+    folder = Path(results) / "capacity" / experiment
+    found = [json.loads(p.read_text()) for p in sorted(folder.glob("*.json"))]
+    return {(c["workload"], c["window"]): c for c in found}
+
+
+def search_one(cfg: dict[str, Any], runner: Runner, results: str | Path, workload: str,
+               window: str) -> SearchResult:
+    """Run one capacity search. Finished runs are reused, so this is safe to repeat."""
+    s, total = cfg["search"], cfg["trace"]["num_requests"]
+    closed = workload in CLOSED_LOOP
+
+    def run(load: float, rep: int, coarse: bool) -> dict[str, Any]:
+        n = total
+        if coarse:
+            # Closed loop drops two rounds of warm-up and still needs enough requests.
+            n = min(total, max(s["coarse_requests"], 5 * int(load) if closed else 0))
+        return runner.run(Spec(workload, window, load, n, rep))
+
+    # Start from the same workload on w0, or from the baseline for its variants.
+    known = load_capacities(results, cfg["experiment"])
+    family = "baseline" if workload.startswith("baseline-") else workload
+    hint = known.get((family, "w0")) if (workload, window) != (family, "w0") else None
+    warm = hint is not None and hint["limit"] is not None
+
+    runner.log(f"{workload} / {window}")
+    result = find_capacity(
+        run, hint["limit"] if warm else s["start_users" if closed else "start_rate"],
+        min_load=1 if closed else s["min_rate"],
+        max_load=min(s["max_users"], total // 5) if closed else s["max_rate"],
+        tolerance=s["tolerance"], step=s["bracket_step"], repeats=s["repeats"],
+        integer=closed, coarse=not warm)
+
+    file = capacity_file(results, cfg["experiment"], workload, window)
+    file.parent.mkdir(parents=True, exist_ok=True)
+    file.write_text(json.dumps({
+        "experiment": cfg["experiment"], "fingerprint": runner.fingerprint,
+        "synthetic": runner.backend.synthetic, "workload": workload, "window": window,
+        **result.to_dict()}, indent=1))
+    cap = f"{result.capacity_rps:.3g} req/s" if result.capacity_rps else "none"
+    users = f" with {result.limit:g} users" if closed and result.limit else ""
+    runner.log(f"  => capacity {cap}{users} [{result.status}], {result.runs} runs\n")
+    return result
+
+
+def explain_runs(cfg: dict[str, Any], runner: Runner, results: str | Path) -> None:
+    """Run the baseline at the rate A, B and C claimed was fine.
+
+    Comparing queues is only fair at the same request rate, and the baseline search
+    may never have visited that rate.
+    """
+    total = cfg["trace"]["num_requests"]
+    for (workload, window), cap in load_capacities(results, cfg["experiment"]).items():
+        if workload in ("A", "B", "C") and cap["capacity_rps"]:
+            runner.run(Spec("baseline", window, float(f"{cap['capacity_rps']:.4g}"), total))
+
+
+def floor_check(cfg: dict[str, Any], runner: Runner, requests: int = 150) -> dict[str, Any]:
+    """One user at a time, so there is no queue: the best latency this GPU can give."""
+    s = runner.run(Spec("C", "w0", 1, requests))
+    target = cfg["slo"]["ttft_p99_ms"]
+    p99 = s.get("ttft_p99_ms", math.inf)
+    runner.log(f"Unloaded p99 TTFT: {p99:.0f} ms, target: {target} ms")
+    if p99 > target:
+        runner.log("UNREACHABLE: the target fails with no load at all. Raise slo.ttft_p99_ms.")
+    elif p99 > target / 2:
+        runner.log("TIGHT: long prompts alone use over half the target, so capacity will be "
+                   "noisy. Consider a target of at least twice the unloaded p99.")
+    else:
+        runner.log("OK: the target leaves room for queueing.")
+    return s
+
+
+def estimate_hours(cfg: dict[str, Any], rate: float) -> dict[str, float]:
+    """Rough GPU hours per stage if every workload's capacity were `rate` requests/s."""
+    s, n, overhead = cfg["search"], cfg["trace"]["num_requests"], 60.0
+    bisect = math.ceil(math.log2(math.log(s["bracket_step"]) / math.log1p(s["tolerance"])))
+    full = 2 + bisect + s["repeats"] - 1
+    full_h = full * (n / rate + overhead) / 3600
+    coarse_h = 4 * (s["coarse_requests"] / rate + overhead) / 3600
+    jobs = {st: len(stage_jobs(cfg, st)) for st in STAGES}
+    return {"pilot": jobs["pilot"] * (full_h + coarse_h),
+            "main": (jobs["main"] - jobs["pilot"]) * (full_h + coarse_h),
+            "windows": jobs["windows"] * full_h,
+            "sensitivity": jobs["sensitivity"] * full_h}

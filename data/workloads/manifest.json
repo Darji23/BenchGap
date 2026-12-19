@@ -1,0 +1,121 @@
+{
+ "seed": 20260101,
+ "windows": {
+  "w0": {
+   "start_index": 85250,
+   "span_hours": 9.43,
+   "burstiness_cv": 0.4693,
+   "peak_ratio": 2.25,
+   "mean_input": 676.4,
+   "mean_output": 245.9,
+   "files": {
+    "baseline": {
+     "sha256": "9b9a3f46c1e7aac13fb0c197f81201f926392f389b49db8c56a1dfe77d67d374",
+     "ideal_cache_hit_rate": 0.1885
+    },
+    "A": {
+     "sha256": "d10c7e309124f2c3e68afd96594f06ac16fc38271a000de9a7360825d5dafca5",
+     "ideal_cache_hit_rate": 0.1886
+    },
+    "B": {
+     "sha256": "53b9b823a8da19adbef33f9df5e66a8e024675a09b78feef5af03997078e4c00",
+     "ideal_cache_hit_rate": 0.1885
+    },
+    "D": {
+     "sha256": "5132f218f4037749e6a2cf1ce86b804c9b35a2fa53d5904214ec652f33e96704",
+     "ideal_cache_hit_rate": 0.0
+    },
+    "E": {
+     "sha256": "57a2e0ea60a51a4685e148144d6b33abe213238d78c49350d363527bf0a1909f",
+     "ideal_cache_hit_rate": 0.9512
+    },
+    "baseline-low": {
+     "sha256": "4be8dbe10953ecd82a248a72e738aba84338169844ca3e6a045ee0d2e3320f02",
+     "ideal_cache_hit_rate": 0.0749
+    },
+    "baseline-high": {
+     "sha256": "856626d59d56d120515bd115278fa84695e1b7222f869293be1a83a6a2ca5d64",
+     "ideal_cache_hit_rate": 0.2263
+    }
+   }
+  },
+  "w1": {
+   "start_index": 94500,
+   "span_hours": 9.16,
+   "burstiness_cv": 0.4665,
+   "peak_ratio": 3.05,
+   "mean_input": 666.2,
+   "mean_output": 240.6,
+   "files": {
+    "baseline": {
+     "sha256": "8be58fde8aa92de9ebe58ba0c18b1c30448a034a75421379417f99161fa646d7",
+     "ideal_cache_hit_rate": 0.1914
+    },
+    "A": {
+     "sha256": "f0f0ae69531d811ecf96562da4a57faba2e84ef0e9fad93627f77563b571ec9f",
+     "ideal_cache_hit_rate": 0.1914
+    },
+    "B": {
+     "sha256": "0d23e0a871a5a80188397bcb88e93e5836040aaa72ceef23a4d3a9676d1aba0b",
+     "ideal_cache_hit_rate": 0.1914
+    },
+    "D": {
+     "sha256": "b4af643bab8ff6fa97bc4e9e638dfd30e9593dcf36a4e63a7d9c6723ba5047cb",
+     "ideal_cache_hit_rate": 0.0
+    },
+    "E": {
+     "sha256": "21867a8754fd9529a3eb5774e5003e5b11315486199a1364aeea520614106886",
+     "ideal_cache_hit_rate": 0.9492
+    }
+   }
+  },
+  "w2": {
+   "start_index": 49000,
+   "span_hours": 9.63,
+   "burstiness_cv": 0.474,
+   "peak_ratio": 2.3,
+   "mean_input": 654.6,
+   "mean_output": 248.4,
+   "files": {
+    "baseline": {
+     "sha256": "490c2bb6076fe6401fdbd8fdc9ac451cf8ee26691004813f07e624697942e0d3",
+     "ideal_cache_hit_rate": 0.1948
+    },
+    "A": {
+     "sha256": "3d707876ca6987110629d8686d0c947a01d322636a2c04063509bb69af77c4f5",
+     "ideal_cache_hit_rate": 0.1946
+    },
+    "B": {
+     "sha256": "5a48dff4063eb6c1cd7aaa8d9ee5babf7911b9cc1bf9c831f61a472c352710fe",
+     "ideal_cache_hit_rate": 0.1948
+    },
+    "D": {
+     "sha256": "79fe7cd367f2ce3b855c6bba7fa9b7a0d6156bfd0d6a02d0d557715847c290e7",
+     "ideal_cache_hit_rate": 0.0
+    },
+    "E": {
+     "sha256": "6dddd9e0ded6b63d09a0f6a514b7fd8cc3d4e0f2b1a3875dad48a4a1b6a64904",
+     "ideal_cache_hit_rate": 0.9494
+    }
+   }
+  },
+  "bursty": {
+   "start_index": 52000,
+   "span_hours": 8.8,
+   "burstiness_cv": 0.5632,
+   "peak_ratio": 2.7,
+   "mean_input": 630.7,
+   "mean_output": 231.6,
+   "files": {
+    "baseline": {
+     "sha256": "2e23ed7eaa095e923ae4eac9d5cdc95c622e65e9e8e423a7c1df6586d7564598",
+     "ideal_cache_hit_rate": 0.2021
+    },
+    "B": {
+     "sha256": "acb8b9c138c12dfc0b973555a4b3c4683d86a23a99fc4a704b6249ce75d20ced",
+     "ideal_cache_hit_rate": 0.2021
+    }
+   }
+  }
+ }
+}

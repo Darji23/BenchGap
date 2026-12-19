@@ -1,0 +1,10 @@
+data/raw/
+results/demo/
+results/mock/
+.venv/
+__pycache__/
+*.pyc
+.pytest_cache/
+.DS_Store
+*.log
+.env

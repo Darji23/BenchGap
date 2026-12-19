@@ -1,0 +1,24 @@
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[project]
+name = "benchgap"
+version = "0.1.0"
+description = "Measure how far common LLM load-test shortcuts misjudge real serving capacity, and why."
+readme = "README.md"
+requires-python = ">=3.11"
+dependencies = ["numpy>=1.26", "pyyaml>=6", "matplotlib>=3.8", "psutil>=5.9", "aiohttp>=3.9"]
+
+[project.optional-dependencies]
+dev = ["pytest>=8"]
+
+[project.scripts]
+benchgap = "benchgap.cli:main"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/benchgap"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["src", "."]

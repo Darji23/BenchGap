@@ -1,0 +1,67 @@
+# Every setting that can change a result lives here.
+# Changing anything under trace/prefix/model/server/slo/search after a run needs a
+# new experiment name: the runner refuses to mix results from different settings.
+experiment: l4-qwen3-4b-vllm
+
+trace:
+  path: data/raw/BurstGPT_1.csv
+  url: https://github.com/HPMLL/BurstGPT/releases/download/v2.0/BurstGPT_1.csv
+  sha256: 4bb3783693d0a435686fbfc885615d2349bd067239079fa4b749f2e679e12122
+  log_type: Conversation log
+  max_total_tokens: 4096
+  num_requests: 2000
+  max_span_hours: 10
+  candidate_step: 250        # distance between candidate window starts, in requests
+  num_windows: 3             # w0 = median burstiness, w1/w2 = next closest, no overlap
+
+prefix:
+  # BurstGPT does not record prefix sharing. This is an ASSUMPTION, so the
+  # sensitivity stage repeats the baseline at low and high sharing.
+  block_tokens: 16           # tokens per prefix id in the workload files
+  num_groups: 4              # number of distinct system prompts
+  prefix_tokens: 256         # length of each system prompt
+  zipf_s: 1.0                # popularity skew between system prompts
+  share: 0.5                 # fraction of ALL requests that start with one
+  share_low: 0.2
+  share_high: 0.6            # only ~2/3 of requests are long enough to carry one
+
+seed: 20260101
+
+model:
+  name: Qwen/Qwen3-4B
+  revision: 1cfa9a7208912126459214e8b04321603b3df60c
+  dtype: bfloat16
+
+server:
+  mode: managed              # managed = we start vLLM; external = use base_url
+  engine: vllm
+  version: 0.35.0
+  expected_gpu: L4           # substring of the nvidia-smi name; null skips the check
+  host: 127.0.0.1
+  port: 8000
+  max_model_len: 4352
+  gpu_memory_utilization: 0.90
+  block_size: 64             # cache block size; 64 is the vLLM 0.35 default, pinned here
+  extra_args: []
+  startup_timeout_s: 1200
+  reset_path: /reset_prefix_cache
+  metrics_path: /metrics
+
+slo:
+  ttft_p99_ms: 500
+
+search:
+  start_rate: 1.0            # requests/s
+  start_users: 8
+  coarse_requests: 500       # short runs, used only to find the neighbourhood
+  bracket_step: 1.25
+  tolerance: 0.05
+  repeats: 3                 # full-length runs at the reported limit
+  max_rate: 256
+  max_users: 400             # run C needs many more requests than users
+  min_rate: 0.02
+  run_timeout_s: 5400
+
+report:
+  example_load_rps: 100
+  gpu_hourly_usd: 0.70       # EXAMPLE price. Put your own provider's price here.
