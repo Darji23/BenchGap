@@ -79,7 +79,8 @@ def search_one(cfg: dict[str, Any], runner: Runner, results: str | Path, workloa
     return result
 
 
-def explain_runs(cfg: dict[str, Any], runner: Runner, results: str | Path) -> None:
+def explain_runs(cfg: dict[str, Any], runner: Runner, results: str | Path,
+                 only: str | None = None, only_window: str | None = None) -> None:
     """Run the baseline at the rate A, B and C claimed was fine.
 
     Comparing queues is only fair at the same request rate, and the baseline search
@@ -87,8 +88,30 @@ def explain_runs(cfg: dict[str, Any], runner: Runner, results: str | Path) -> No
     """
     total = cfg["trace"]["num_requests"]
     for (workload, window), cap in load_capacities(results, cfg["experiment"]).items():
+        if only not in (None, workload) or only_window not in (None, window):
+            continue
         if workload in ("A", "B", "C") and cap["capacity_rps"]:
             runner.run(Spec("baseline", window, float(f"{cap['capacity_rps']:.4g}"), total))
+
+
+def status_lines(cfg: dict[str, Any], results: str | Path) -> list[str]:
+    """What is finished, part-way or not started, for every search in the experiment."""
+    caps = load_capacities(results, cfg["experiment"])
+    raw = Path(results) / "raw" / cfg["experiment"]
+    lines = [f"Experiment: {cfg['experiment']}"]
+    for stage in ("main", "windows", "sensitivity"):
+        lines.append(f"\n{stage}")
+        for workload, window in sorted(stage_jobs(cfg, stage), key=lambda j: (j[1], j[0])):
+            cap = caps.get((workload, window))
+            saved = len(list((raw / workload / window).glob("*.json.gz")))
+            if cap and cap["capacity_rps"]:
+                state = f"done: {cap['capacity_rps']:.3g} req/s [{cap['status']}]"
+            elif cap:
+                state = f"done: no capacity found [{cap['status']}]"
+            else:
+                state = f"part-way: {saved} runs saved" if saved else "not started"
+            lines.append(f"  {workload:14} {window:7} {state}")
+    return lines
 
 
 def floor_check(cfg: dict[str, Any], runner: Runner, requests: int = 150) -> dict[str, Any]:

@@ -1,10 +1,11 @@
-"""Command line: fetch, build, check, estimate, preflight, floor, search, report, demo, mock-check."""
+"""BenchGap commands. Add --help after any command to see its arguments."""
 
 from __future__ import annotations
 
 import argparse
 import copy
 import json
+import os
 import shutil
 import subprocess
 import sys
@@ -16,8 +17,8 @@ from . import workloads as wl
 from .checks import CheckError, check_all
 from .config import ConfigError, load_config
 from .experiment import (STAGES, estimate_hours, explain_runs, floor_check, search_one,
-                         stage_jobs)
-from .runner import RunError, Runner, SimBackend, VllmBench
+                         stage_jobs, status_lines)
+from .runner import Pause, RunError, Runner, SimBackend, VllmBench
 from .server import Server, ServerError, preflight
 from .trace import fetch_trace, load_trace, select_windows
 
@@ -73,11 +74,12 @@ def cmd_gpu(cfg, a) -> None:
     env = preflight(cfg["server"])
     log = Path(a.results) / "logs" / f"server-{time.strftime('%Y%m%d-%H%M%S')}.log"
     with Server(cfg, log) as server:
-        runner = Runner(cfg, VllmBench(cfg, server, env), a.results, root)
+        runner = Runner(cfg, VllmBench(cfg, server, env), a.results, root,
+                        max_runs=a.max_runs)
         if a.cmd == "floor":
             floor_check(cfg, runner)
-        elif a.stage == "explain":
-            explain_runs(cfg, runner, a.results)
+        elif a.cmd == "explain":
+            explain_runs(cfg, runner, a.results, a.workload, a.window)
         else:
             for job in stage_jobs(cfg, a.stage) if a.stage else [(a.workload, a.window)]:
                 search_one(cfg, runner, a.results, *job)
@@ -134,27 +136,56 @@ def cmd_mock_check(cfg, a) -> None:
     print("Mock check passed.")
 
 
+def common_options(defaults: bool) -> argparse.ArgumentParser:
+    """Options accepted both before and after the command name."""
+    def d(value):
+        return value if defaults else argparse.SUPPRESS
+
+    p = argparse.ArgumentParser(add_help=False)
+    g = p.add_argument_group("settings")
+    g.add_argument("--config", default=d("configs/experiment.yaml"))
+    g.add_argument("--workloads", default=d("data/workloads"))
+    g.add_argument("--results", default=d(os.environ.get("BENCHGAP_RESULTS", "results")),
+                   help="results folder (default: $BENCHGAP_RESULTS or ./results)")
+    g.add_argument("--ttft-ms", type=int, default=d(None),
+                   help="p99 time-to-first-token target; a new value is a new experiment")
+    return p
+
+
 def parser() -> argparse.ArgumentParser:
-    p = argparse.ArgumentParser(prog="benchgap", description=__doc__)
-    p.add_argument("--config", default="configs/experiment.yaml")
-    p.add_argument("--workloads", default="data/workloads")
-    p.add_argument("--results", default="results")
+    p = argparse.ArgumentParser(prog="benchgap", description=__doc__,
+                                parents=[common_options(True)])
     sub = p.add_subparsers(dest="cmd", required=True)
-    sub.add_parser("fetch", help="download BurstGPT and verify its checksum")
-    sub.add_parser("build", help="write all workload files and check them")
-    sub.add_parser("check", help="verify existing workload files")
-    sub.add_parser("preflight", help="check the GPU and vLLM version")
-    e = sub.add_parser("estimate", help="rough GPU hours per stage")
+
+    def add(name: str, text: str, gpu: bool = False) -> argparse.ArgumentParser:
+        c = sub.add_parser(name, help=text, description=text, parents=[common_options(False)])
+        if gpu:
+            c.add_argument("--max-runs", type=int, default=None,
+                           help="stop after this many new load tests; repeat to continue")
+        return c
+
+    all_workloads = [*wl.WORKLOADS, "baseline-low", "baseline-high"]
+    windows = ["w0", "w1", "w2", "bursty"]
+    add("fetch", "download BurstGPT and verify its checksum")
+    add("build", "write all workload files and check them")
+    add("check", "verify existing workload files")
+    add("preflight", "check the GPU and vLLM version")
+    add("status", "show which searches are done")
+    e = add("estimate", "rough GPU hours per stage")
     e.add_argument("--rate", type=float, required=True, help="expected capacity, requests/s")
-    sub.add_parser("floor", help="latency with no load: is the target reachable at all?")
-    s = sub.add_parser("search", help="find capacities on a real server")
+    add("floor", "latency with no load: is the target reachable at all?", gpu=True)
+    s = add("search", "find the capacity of one workload, or of a whole stage", gpu=True)
     group = s.add_mutually_exclusive_group(required=True)
-    group.add_argument("--stage", choices=[*STAGES, "explain"])
-    group.add_argument("--workload", choices=[*wl.WORKLOADS, "baseline-low", "baseline-high"])
-    s.add_argument("--window", default="w0")
-    sub.add_parser("report", help="write summary.csv, charts and report.md")
-    sub.add_parser("demo", help="run everything on a toy simulator, no GPU")
-    m = sub.add_parser("mock-check", help="test vllm bench + search against a known limit")
+    group.add_argument("--workload", choices=all_workloads)
+    group.add_argument("--stage", choices=STAGES,
+                       help="run a whole group of searches, one after another")
+    s.add_argument("--window", default="w0", choices=windows, help="stretch of traffic to use")
+    x = add("explain", "run the baseline at the rates A, B and C claimed were fine", gpu=True)
+    x.add_argument("--workload", choices=["A", "B", "C"], help="default: all finished ones")
+    x.add_argument("--window", choices=windows, help="default: all finished ones")
+    add("report", "write summary.csv, charts and report.md")
+    add("demo", "run everything on a toy simulator, no GPU")
+    m = add("mock-check", "test vllm bench + search against a known limit")
     m.add_argument("--port", type=int, default=8001)
     m.add_argument("--service-rate", type=float, default=50.0)
     return p
@@ -164,6 +195,10 @@ def main(argv: list[str] | None = None) -> int:
     a = parser().parse_args(argv)
     try:
         cfg = load_config(a.config)
+        if a.ttft_ms is not None and a.ttft_ms != cfg["slo"]["ttft_p99_ms"]:
+            # Results for different targets must never mix.
+            cfg["slo"]["ttft_p99_ms"] = a.ttft_ms
+            cfg["experiment"] += f"-ttft{a.ttft_ms}"
         if a.cmd == "fetch":
             print(f"Ready: {fetch_trace(cfg['trace'])}")
         elif a.cmd == "build":
@@ -173,12 +208,14 @@ def main(argv: list[str] | None = None) -> int:
             verify_files(cfg, Path(a.workloads))
         elif a.cmd == "preflight":
             print(json.dumps(preflight(cfg["server"]), indent=1))
+        elif a.cmd == "status":
+            print("\n".join(status_lines(cfg, a.results)))
         elif a.cmd == "estimate":
             hours = estimate_hours(cfg, a.rate)
             for k, v in hours.items():
                 print(f"{k:12}{v:6.1f} h")
             print(f"{'total':12}{sum(hours.values()):6.1f} h")
-        elif a.cmd in ("search", "floor"):
+        elif a.cmd in ("search", "explain", "floor"):
             cmd_gpu(cfg, a)
         elif a.cmd == "report":
             from .report import build_report
@@ -187,6 +224,9 @@ def main(argv: list[str] | None = None) -> int:
             cmd_demo(cfg, a)
         elif a.cmd == "mock-check":
             cmd_mock_check(cfg, a)
+    except Pause:
+        print(f"Paused after {a.max_runs} new runs. Everything is saved; "
+              "run the same command again to continue.")
     except (CheckError, ConfigError, RunError, ServerError, FileNotFoundError, ValueError,
             RuntimeError) as e:
         print(f"error: {e}", file=sys.stderr)

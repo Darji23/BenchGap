@@ -61,29 +61,40 @@ Colab clones the repository, so push your branch first. Include `data/workloads`
 ### 3. Run on Colab
 
 Open [notebooks/colab_run.ipynb](notebooks/colab_run.ipynb) in Colab, choose an **L4 GPU**
-runtime, set `BRANCH` in the first cell, and run the cells in order:
+runtime, and run one cell at a time. Each cell has a short description and one command:
 
-| Cell | Command | Purpose |
+| Part | Command | Purpose |
 |---|---|---|
-| Check | `benchgap preflight` | Stops if the GPU or vLLM version is wrong |
-| Mock | `benchgap mock-check` | The real client must find a known limit within 5% |
-| Floor | `benchgap floor` | Is the latency target reachable with no load? |
-| Pilot | `benchgap search --stage pilot` | Baseline and C |
-| Main | `benchgap search --stage main` | All six workloads |
-| Explain | `benchgap search --stage explain` | Baseline at the rates A, B and C claimed |
-| Report | `benchgap report` | Table, charts, causes |
-| Windows | `benchgap search --stage windows` | Repeat on two other stretches of traffic |
-| Sensitivity | `benchgap search --stage sensitivity` | Prefix sharing and a burstier window |
+| 2. Checks | `python -m benchgap preflight` | Is this the right GPU and vLLM version? |
+| | `python -m benchgap check` | Are the workload files valid? |
+| | `python -m benchgap mock-check` | The real client must find a known limit within 5% |
+| | `python -m benchgap floor` | Is the latency target reachable with no load? |
+| 3. Pilot | `python -m benchgap search --workload baseline` | Real capacity |
+| | `python -m benchgap search --workload C` | Fixed users |
+| 4. Others | `python -m benchgap search --workload A` (then B, D, E) | One cell each |
+| 5. Report | `python -m benchgap explain` | Baseline at the rates A, B and C claimed |
+| | `python -m benchgap report` | Table, charts, causes |
+| 6. Extra | `python -m benchgap search --workload A --window w1` | Other stretches of traffic |
 
-Results are saved to Google Drive after every run. **If Colab disconnects, run the cells
-again:** finished runs are skipped.
+Useful arguments (`--help` after any command lists them all):
 
-**Stop after Floor** if it says `UNREACHABLE` or `TIGHT`. Raise `slo.ttft_p99_ms`, give
-`experiment` a new name, push, and start again. Decide this before the main runs, not after.
+| Argument | Effect |
+|---|---|
+| `--workload` | `baseline`, `A` to `E`, `baseline-low`, `baseline-high` |
+| `--window` | Stretch of traffic: `w0`, `w1`, `w2`, `bursty` |
+| `--max-runs 3` | Stop after 3 new load tests; run the same command again to continue |
+| `--ttft-ms 800` | Use another latency target, saved as a separate experiment |
+| `--stage main` | Run a whole group of searches without stopping |
 
-**Budget.** `benchgap estimate --rate 2` predicts about 5 hours for the pilot, 10 more for
-main, 25 for windows and 8 for sensitivity if the GPU handles 2 requests/s. Use the pilot's
-capacity to get a better figure. Main plus Explain is enough for a first result.
+Results are saved to Google Drive after every load test, and finished tests are skipped.
+`python -m benchgap status` shows what is done.
+
+**If `floor` says `UNREACHABLE` or `TIGHT`,** raise the target with `--ttft-ms` on every
+command. Decide this before the searches, not after.
+
+**Budget.** At 2 requests/s, each search takes about 2.5 hours: 15 hours for all six, plus
+about 1 for `explain`. The extra runs add about 33. `estimate --rate` gives a better figure
+once you know the baseline capacity.
 
 ### 4. Build the report
 

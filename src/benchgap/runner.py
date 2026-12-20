@@ -25,6 +25,10 @@ class RunError(RuntimeError):
     """The test itself broke. This is never treated as 'the server is too slow'."""
 
 
+class Pause(Exception):
+    """The --max-runs limit was reached. Everything so far is saved."""
+
+
 @dataclass(frozen=True)
 class Spec:
     workload: str
@@ -148,7 +152,9 @@ class Runner:
     """Skips finished runs, so an interrupted session continues where it stopped."""
 
     def __init__(self, cfg: dict[str, Any], backend: Backend, results: str | Path,
-                 workloads: str | Path, log: Callable[[str], None] = print):
+                 workloads: str | Path, log: Callable[[str], None] = print,
+                 max_runs: int | None = None):
+        self.max_runs, self.new_runs = max_runs, 0
         self.cfg, self.backend, self.log = cfg, backend, log
         self.workloads = Path(workloads)
         self.raw_dir = Path(results) / "raw" / cfg["experiment"]
@@ -174,7 +180,10 @@ class Runner:
                                "in the config instead of mixing results.")
             cached = True
         else:
+            if self.max_runs is not None and self.new_runs >= self.max_runs:
+                raise Pause
             raw, server = self.backend.execute(spec, path)
+            self.new_runs += 1
             record = {"meta": {**identity, "spec": asdict(spec), "env": self.backend.env,
                                "finished_at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
                                }, "raw": raw, "server": server}
@@ -218,5 +227,5 @@ def summarise_record(record: dict[str, Any], cfg: dict[str, Any],
     return {**s, **server, "rep": spec.rep, "num_requests": spec.num_requests}
 
 
-__all__ = ["Runner", "RunError", "ServerError", "SimBackend", "Spec", "VllmBench",
+__all__ = ["Pause", "Runner", "RunError", "ServerError", "SimBackend", "Spec", "VllmBench",
            "load_record", "summarise_record"]

@@ -9,10 +9,11 @@ import pytest
 from benchgap import workloads as wl
 from benchgap.experiment import explain_runs, floor_check, search_one, stage_jobs
 from benchgap.report import ReportError, build_report, explain
-from benchgap.runner import RunError, Runner, SimBackend, Spec, VllmBench
+from benchgap.cli import main, parser
+from benchgap.runner import Pause, RunError, Runner, SimBackend, Spec, VllmBench
 from benchgap.server import Server, ServerError, parse_prometheus, preflight
 
-from conftest import make_window
+from conftest import ROOT, make_window
 
 
 @pytest.fixture
@@ -149,3 +150,47 @@ def test_bench_command_flags(cfg, monkeypatch):
     assert "--max-concurrency" not in opened
     assert "--no-self-timed" in closed and closed[closed.index("--max-concurrency") + 1] == "16"
     assert json.dumps(opened)
+
+
+def test_max_runs_pauses_and_continues(small):
+    cfg, tmp = small
+    for _ in range(30):
+        runner = Runner(cfg, SimBackend(), tmp / "res", tmp / "wl", quiet, max_runs=2)
+        try:
+            result = search_one(cfg, runner, tmp / "res", "baseline", "w0")
+            break
+        except Pause:
+            assert runner.new_runs == 2
+    whole = search_one(cfg, Runner(cfg, SimBackend(), tmp / "other", tmp / "wl", quiet),
+                       tmp / "other", "baseline", "w0")
+    assert result.capacity_rps == whole.capacity_rps
+
+
+def test_notebook_commands_parse():
+    """Every !python line in the notebook must be a valid command."""
+    nb = json.loads((ROOT / "notebooks/colab_run.ipynb").read_text())
+    fill = {"$TTFT_MS": "800", "$WORKLOAD": "A", "$WINDOW": "w1"}
+    seen = 0
+    for cell in nb["cells"]:
+        for line in cell["source"]:
+            if line.startswith("!python -m benchgap"):
+                args = [fill.get(x, x) for x in line.split()[3:]]
+                parsed = parser().parse_args(args)
+                assert parsed.config == "configs/experiment.yaml"
+                assert "--ttft-ms" not in args or parsed.ttft_ms == 800
+                seen += 1
+    assert seen >= 15
+
+
+def test_settings_work_before_and_after_the_command():
+    assert parser().parse_args(["--results", "x", "status"]).results == "x"
+    assert parser().parse_args(["status", "--results", "x"]).results == "x"
+
+
+def test_new_target_is_a_new_experiment(tmp_path, capsys):
+    base = ["--config", str(ROOT / "configs/experiment.yaml"), "--results", str(tmp_path)]
+    assert main([*base, "status", "--ttft-ms", "800"]) == 0
+    out = capsys.readouterr().out
+    assert "-ttft800" in out and "not started" in out
+    main([*base, "status", "--ttft-ms", "500"])
+    assert "-ttft" not in capsys.readouterr().out
