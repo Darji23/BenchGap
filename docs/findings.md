@@ -1,6 +1,6 @@
 # Findings
 
-**Status: no GPU runs yet.** Fill this in from `results/summary.csv` after Phase 5. Do not
+**Status: only the unloaded latency check has run on a GPU.** Fill this in from `results/summary.csv` after Phase 5. Do not
 copy numbers from `results/demo`; they come from a toy simulator.
 
 ## Result
@@ -15,6 +15,9 @@ _Pending._
   burstiness, plus one near the 90th percentile.
 - Capacity: the highest request rate with p99 time-to-first-token under the target, no failed
   requests and no queue still growing at the end.
+- Target: 1,000 ms, not the planned 500 ms. With one user and no queue, the L4 already had a
+  p99 of 391 ms (150 requests, 2026-12-19), so 500 ms left little room for queueing. The
+  target was changed before any capacity search was run.
 - Error: shortcut capacity / baseline capacity - 1, within the same window.
 
 ## Why each gap exists

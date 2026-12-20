@@ -6,7 +6,7 @@ Teams load-test an LLM server, then buy GPUs based on the answer. The test is us
 than real traffic, so the answer can be wrong. BenchGap measures how wrong, for five common
 shortcuts, in percent, GPUs and dollars, and uses the server's own metrics to say why.
 
-> **Status:** the code is complete and tested without a GPU. No GPU results exist yet.
+> **Status:** the code works on a Colab L4. Capacity results are not in yet.
 
 ## What it compares
 
@@ -23,7 +23,7 @@ Each run changes one thing about a baseline built from real
 | E | All prompts cut from the same text | Cache looks too strong |
 
 **Capacity** is the highest request rate that keeps p99 time-to-first-token under the target
-(500 ms by default) with no failures and no growing queue.
+(1,000 ms in this experiment, set with `--ttft-ms 1000`) with no failures and no growing queue.
 
 Setup: one NVIDIA L4, vLLM 0.35.0, Qwen3-4B. All settings are in
 [configs/experiment.yaml](configs/experiment.yaml).
