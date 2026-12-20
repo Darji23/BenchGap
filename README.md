@@ -30,7 +30,9 @@ Setup: one NVIDIA L4, vLLM 0.35.0, Qwen3-4B. All settings are in
 
 ## Steps
 
-### 1. Try it on your computer (no GPU)
+### 1. Try it on your computer (optional, no GPU)
+
+Skip to step 3 if you only use Colab. Nothing needs to be installed locally.
 
 Needs [uv](https://docs.astral.sh/uv/). On macOS or Linux:
 
@@ -54,7 +56,7 @@ uv pip install --python .venv/bin/python -e '.[dev]'
 pipeline on a toy simulator and writes `results/demo/report.md`. Demo numbers are simulated
 and say nothing about real GPUs.
 
-### 2. Push to GitHub
+### 2. Push to GitHub (only if you changed the code)
 
 Colab clones the repository, so push your branch first. Include `data/workloads`.
 
@@ -96,15 +98,10 @@ command. Decide this before the searches, not after.
 about 1 for `explain`. The extra runs add about 33. `estimate --rate` gives a better figure
 once you know the baseline capacity.
 
-### 4. Build the report
+### 4. Get the report
 
-Copy `benchgap/results` from Drive into `results/`, then:
-
-```bash
-.venv/bin/benchgap report
-```
-
-This writes `results/report.md`, `results/summary.csv` and `results/charts/`.
+Part 5 of the notebook creates and shows it. The files are in Google Drive under
+`benchgap/results`: `report.md`, `summary.csv` and `charts/`.
 
 ## Reading the result
 

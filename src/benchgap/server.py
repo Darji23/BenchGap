@@ -130,14 +130,23 @@ class Server:
         with open(self.log_path, "a") as log:
             self.proc = subprocess.Popen(self.command(), stdout=log, stderr=log, env=env,
                                          start_new_session=True)
-        deadline = time.time() + self.s["startup_timeout_s"]
+        print(f"Starting vLLM with {self.model['name']}. The first start in a session downloads "
+              f"the model and can take 10 minutes or more.\nFull log: {self.log_path}", flush=True)
+        began = last_note = time.time()
+        deadline = began + self.s["startup_timeout_s"]
         while not self.healthy():
+            if time.time() - last_note >= 30:
+                last_note = time.time()
+                lines = self.log_path.read_text(errors="replace").split("\n")
+                latest = next((x.split("\r")[-1].strip() for x in reversed(lines) if x.strip()), "")
+                print(f"  still starting, {last_note - began:.0f} s: {latest[:150]}", flush=True)
             if self.proc.poll() is not None or time.time() > deadline:
                 why = "exited" if self.proc.poll() is not None else "did not become ready"
                 self.stop()
                 raise ServerError(f"vLLM {why}; last log lines:\n" + "\n".join(
                     self.log_path.read_text(errors="replace").splitlines()[-25:]))
             time.sleep(2)
+        print(f"vLLM is ready after {time.time() - began:.0f} s.", flush=True)
 
     def stop(self) -> None:
         if self.proc is None:

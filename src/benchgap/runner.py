@@ -182,6 +182,11 @@ class Runner:
         else:
             if self.max_runs is not None and self.new_runs >= self.max_runs:
                 raise Pause
+            if not self.backend.synthetic:
+                about = ("" if spec.closed else
+                         f", at least {spec.num_requests / spec.load / 60:.0f} min")
+                self.log(f"  {time.strftime('%H:%M')} running {spec.workload}/{spec.window} "
+                         f"{spec.key}: {spec.num_requests} requests{about} ...")
             raw, server = self.backend.execute(spec, path)
             self.new_runs += 1
             record = {"meta": {**identity, "spec": asdict(spec), "env": self.backend.env,
