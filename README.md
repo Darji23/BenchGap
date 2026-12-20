@@ -86,6 +86,7 @@ Useful arguments (`--help` after any command lists them all):
 | `--window` | Stretch of traffic: `w0`, `w1`, `w2`, `bursty` |
 | `--max-runs 3` | Stop after 3 new load tests; run the same command again to continue |
 | `--ttft-ms 800` | Use another latency target, saved as a separate experiment |
+| `--repeats 2` | Load tests at the final load (default 3). Use one value throughout |
 | `--stage main` | Run a whole group of searches without stopping |
 
 Results are saved to Google Drive after every load test, and finished tests are skipped.
@@ -94,9 +95,10 @@ Results are saved to Google Drive after every load test, and finished tests are 
 **If `floor` says `UNREACHABLE` or `TIGHT`,** raise the target with `--ttft-ms` on every
 command. Decide this before the searches, not after.
 
-**Budget.** At 2 requests/s, each search takes about 2.5 hours: 15 hours for all six, plus
-about 1 for `explain`. The extra runs add about 33. `estimate --rate` gives a better figure
-once you know the baseline capacity.
+**Budget.** At 2.3 requests/s with `--repeats 2`, expect about 8 hours for all six searches
+plus `explain`, and about 19 more for the extra runs. Load tests stop early once more than 1%
+of all requests have missed the target, because p99 can no longer pass. Run the baseline
+first: the other searches start from its answer. `estimate --rate` gives a better figure.
 
 ### 4. Get the report
 
@@ -116,7 +118,7 @@ GPU cost uses the example price in the config. Put in your own.
 ## Other servers
 
 [configs/external.yaml](configs/external.yaml) points at a server you started yourself, such
-as SGLang or a Parasail dedicated instance:
+as SGLang:
 
 ```bash
 .venv/bin/benchgap --config configs/external.yaml search --stage pilot
@@ -124,7 +126,7 @@ as SGLang or a Parasail dedicated instance:
 
 This still needs the `vllm` package for its client, so run it on Linux. The server must accept
 token-id prompts on `/v1/completions`. This path has only been tested against the mock server,
-not SGLang or Parasail. Do not use a shared serverless endpoint: you would measure its rate
+not SGLang itself. Do not use a shared serverless endpoint: you would measure its rate
 limits and other customers' traffic.
 
 ## Layout

@@ -32,7 +32,6 @@ Phases 1 and 2 are built. Phases 3 to 6 need GPU time.
 
 ## Optional follow-ups
 
-1. Parasail dedicated instance: baseline and C only, using `configs/external.yaml`.
-2. SGLang: baseline, C and D, using `configs/external.yaml`.
-3. Custom traffic logs with only timestamps, token counts and prefix hashes.
-4. A pass/fail check for CI, and tests with several GPUs.
+1. SGLang: baseline, C and D, using `configs/external.yaml`.
+2. Custom traffic logs with only timestamps, token counts and prefix hashes.
+3. A pass/fail check for CI, and tests with several GPUs.

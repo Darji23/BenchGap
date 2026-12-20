@@ -59,13 +59,24 @@ def search_one(cfg: dict[str, Any], runner: Runner, results: str | Path, workloa
     hint = known.get((family, "w0")) if (workload, window) != (family, "w0") else None
     warm = hint is not None and hint["limit"] is not None
 
+    start = hint["limit"] if warm else s["start_users" if closed else "start_rate"]
+    coarse = not warm
+    base = known.get(("baseline", window)) or known.get(("baseline", "w0"))
+    if not warm and workload != "baseline" and base and base["capacity_rps"]:
+        # The baseline shows where to look. Skipping the short runs saves GPU time.
+        start, coarse = base["capacity_rps"], workload == "E"  # E can be far away
+        if closed:
+            # Little's law: users in the system = arrival rate x time each one spends.
+            stay = [r["latency_mean_s"] for r in base["repeats"] if r.get("latency_mean_s")]
+            start = start * sum(stay) / len(stay) if stay else s["start_users"]
+
     runner.log(f"{workload} / {window}")
     result = find_capacity(
-        run, hint["limit"] if warm else s["start_users" if closed else "start_rate"],
+        run, start,
         min_load=1 if closed else s["min_rate"],
         max_load=min(s["max_users"], total // 5) if closed else s["max_rate"],
         tolerance=s["tolerance"], step=s["bracket_step"], repeats=s["repeats"],
-        integer=closed, coarse=not warm)
+        integer=closed, coarse=coarse)
 
     file = capacity_file(results, cfg["experiment"], workload, window)
     file.parent.mkdir(parents=True, exist_ok=True)
@@ -91,7 +102,8 @@ def explain_runs(cfg: dict[str, Any], runner: Runner, results: str | Path,
         if only not in (None, workload) or only_window not in (None, window):
             continue
         if workload in ("A", "B", "C") and cap["capacity_rps"]:
-            runner.run(Spec("baseline", window, float(f"{cap['capacity_rps']:.4g}"), total))
+            runner.run(Spec("baseline", window, float(f"{cap['capacity_rps']:.4g}"), total,
+                            full=True))
 
 
 def status_lines(cfg: dict[str, Any], results: str | Path) -> list[str]:
@@ -132,13 +144,17 @@ def floor_check(cfg: dict[str, Any], runner: Runner, requests: int = 150) -> dic
 
 def estimate_hours(cfg: dict[str, Any], rate: float) -> dict[str, float]:
     """Rough GPU hours per stage if every workload's capacity were `rate` requests/s."""
-    s, n, overhead = cfg["search"], cfg["trace"]["num_requests"], 60.0
+    s, n = cfg["search"], cfg["trace"]["num_requests"]
     bisect = math.ceil(math.log2(math.log(s["bracket_step"]) / math.log1p(s["tolerance"])))
-    full = 2 + bisect + s["repeats"] - 1
-    full_h = full * (n / rate + overhead) / 3600
-    coarse_h = 4 * (s["coarse_requests"] / rate + overhead) / 3600
+    full = (n / rate + 60) / 3600          # a run that passes
+    stopped = 0.35 * full                  # a failing run, usually cut short
+    start = 4 / 60                         # starting vLLM for each command
+    # One pass and one fail to bracket, half the bisection each way, then the repeats.
+    search = start + (1 + bisect / 2 + s["repeats"] - 1) * full + (1 + bisect / 2) * stopped
+    coarse = 4 * (s["coarse_requests"] / rate + 60) / 3600
     jobs = {st: len(stage_jobs(cfg, st)) for st in STAGES}
-    return {"pilot": jobs["pilot"] * (full_h + coarse_h),
-            "main": (jobs["main"] - jobs["pilot"]) * (full_h + coarse_h),
-            "windows": jobs["windows"] * full_h,
-            "sensitivity": jobs["sensitivity"] * full_h}
+    return {"baseline": search + coarse,
+            "C, A, B, D, E": 5 * search,
+            "explain": start + 3 * full,
+            "windows": jobs["windows"] * search,
+            "sensitivity": jobs["sensitivity"] * search}

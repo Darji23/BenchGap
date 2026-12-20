@@ -1,4 +1,4 @@
-# Same experiment against a server you started yourself (SGLang, Parasail dedicated).
+# Same experiment against a server you started yourself (such as SGLang).
 # Keep trace, prefix and seed equal to experiment.yaml so the workload files match.
 # Changing anything under trace/prefix/model/server/slo/search after a run needs a
 # new experiment name: the runner refuses to mix results from different settings.

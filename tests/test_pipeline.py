@@ -11,7 +11,7 @@ from benchgap.experiment import explain_runs, floor_check, search_one, stage_job
 from benchgap.report import ReportError, build_report, explain
 from benchgap.cli import main, parser
 from benchgap.runner import Pause, RunError, Runner, SimBackend, Spec, VllmBench
-from benchgap.server import Server, ServerError, parse_prometheus, preflight
+from benchgap.server import Server, ServerError, count_slower, parse_prometheus, preflight
 
 from conftest import ROOT, make_window
 
@@ -194,3 +194,38 @@ def test_new_target_is_a_new_experiment(tmp_path, capsys):
     assert "-ttft800" in out and "not started" in out
     main([*base, "status", "--ttft-ms", "500"])
     assert "-ttft" not in capsys.readouterr().out
+
+
+def test_histogram_count_is_never_too_high():
+    text = "".join(f'm_bucket{{engine="{e}",le="{le}"}} {n}\n' for e in (0, 1)
+                   for le, n in (("0.5", 5), ("1.0", 8), ("2.5", 9), ("+Inf", 10)))
+    assert count_slower(text, "m", 1.0) == 4
+    assert count_slower(text, "m", 0.8) == 4      # rounds up to the 1.0 edge
+    assert count_slower(text, "m", 60) == 0
+    assert count_slower("", "m", 1.0) == 0
+
+
+def test_hopeless_run_stops_early_but_explain_runs_do_not(managed):
+    cfg, tmp = managed
+    cfg["slo"]["ttft_p99_ms"] = 500
+    with Server(cfg, tmp / "server.log") as server:
+        runner = Runner(cfg, VllmBench(cfg, server, {}), tmp / "res", tmp / "wl", quiet)
+        # 120/s offered to a 100/s worker: the queue passes 500 ms about half-way.
+        s = runner.run(Spec("B", "w0", 120.0, 600))
+        assert not s["passed"] and s["reasons"] == ["ttft_p99"]
+        full = runner.run(Spec("B", "w0", 120.0, 600, full=True))
+        assert not full["passed"] and full["ttft_p99_ms"] > 500
+        # The abandoned work of the stopped run must not leak into the next one.
+        assert runner.run(Spec("B", "w0", 50.0, 200))["passed"]
+
+
+def test_shortcuts_start_near_the_baseline(small):
+    cfg, tmp = small
+    lines = []
+    runner = Runner(cfg, SimBackend(), tmp / "res", tmp / "wl", lines.append)
+    base = search_one(cfg, runner, tmp / "res", "baseline", "w0").capacity_rps
+    for w in ("B", "C"):
+        lines.clear()
+        assert search_one(cfg, runner, tmp / "res", w, "w0").status == "ok"
+        assert not any("-n200-" in x for x in lines)   # no short runs
+    assert base

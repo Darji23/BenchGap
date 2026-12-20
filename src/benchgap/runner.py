@@ -36,6 +36,7 @@ class Spec:
     load: float        # requests/s, or number of users for closed-loop workloads
     num_requests: int
     rep: int = 0
+    full: bool = False  # never stop early; used when the slow run itself is of interest
 
     @property
     def closed(self) -> bool:
@@ -44,7 +45,7 @@ class Spec:
     @property
     def key(self) -> str:
         unit = "users" if self.closed else "rps"
-        return f"{unit}{self.load:g}-n{self.num_requests}-r{self.rep}"
+        return f"{unit}{self.load:g}-n{self.num_requests}-r{self.rep}{'-full' if self.full else ''}"
 
 
 class Backend(Protocol):
@@ -105,6 +106,29 @@ class VllmBench:
         # A slow arrival rate needs a long run; that alone is not a failure.
         return limit if spec.closed else max(limit, 1.5 * spec.num_requests / spec.load + 600)
 
+    @property
+    def target_s(self) -> float:
+        return self.cfg["slo"]["ttft_p99_ms"] / 1000
+
+    def _wait(self, proc: subprocess.Popen, spec: Spec, slow_before: float) -> tuple[int, bool]:
+        """Wait for the client. Returns (exit code, stopped early).
+
+        Once more than 1% of ALL requests have missed the target, p99 must fail
+        whatever happens next, so the rest of the run would only cost GPU time.
+        """
+        # Allow for the client's warm-up request and the rounds dropped in closed loop.
+        allowed = 0.01 * spec.num_requests + 2 + (2 * spec.load if spec.closed else 0)
+        deadline = time.time() + self.timeout(spec)
+        while True:
+            try:
+                return proc.wait(5), False
+            except subprocess.TimeoutExpired:
+                if time.time() > deadline:
+                    raise
+            if not spec.full and (self.server.slow_first_tokens(self.target_s) - slow_before
+                                  > allowed):
+                return 0, True
+
     def execute(self, spec: Spec, path: Path):
         if not self.server.healthy():
             if not self.server.managed:
@@ -113,6 +137,7 @@ class VllmBench:
             self.server.start()
         self.server.wait_idle()
         was_reset = self.server.reset_cache()
+        slow_before = self.server.slow_first_tokens(self.target_s)
         # vLLM derives prompt text from Python's hash(). Seed 0 repeats the same text.
         # Without a cache reset, fresh text stops one run from warming the next.
         hash_seed = 0 if was_reset else zlib.crc32(f"{spec}{time.time()}".encode())
@@ -127,9 +152,9 @@ class VllmBench:
                 monitor.start()
                 timed_out = False
                 try:
-                    code = proc.wait(self.timeout(spec))
+                    code, stopped = self._wait(proc, spec, slow_before)
                 except subprocess.TimeoutExpired:
-                    timed_out, code = True, 0
+                    timed_out, code, stopped = True, 0, False
                 finally:
                     if proc.poll() is None:
                         proc.kill()
@@ -138,6 +163,8 @@ class VllmBench:
                 log.seek(0)
                 tail = log.read()[-3000:]
             seen["cache_reset"] = was_reset
+            if stopped:
+                return {"stopped_early": True}, seen
             if timed_out:
                 return {"timeout": True}, seen
             if code or not out.exists():
@@ -197,6 +224,10 @@ class Runner:
         summary = summarise_record(record, self.cfg, read(path).timestamps)
         verdict = "pass" if summary["passed"] else "FAIL " + ",".join(summary["reasons"])
         warn = f"  warning: {','.join(summary['warnings'])}" if summary["warnings"] else ""
+        if record["raw"].get("stopped_early"):
+            self.log(f"  {spec.workload}/{spec.window} {spec.key}: FAIL, stopped early because "
+                     f"p99 can no longer pass{' (cached)' if cached else ''}")
+            return summary
         self.log(f"  {spec.workload}/{spec.window} {spec.key}: "
                  f"p99 TTFT {summary.get('ttft_p99_ms', float('nan')):.0f} ms, "
                  f"{summary['achieved_rate']:.2f} req/s  {verdict}"

@@ -147,6 +147,9 @@ def common_options(defaults: bool) -> argparse.ArgumentParser:
     g.add_argument("--workloads", default=d("data/workloads"))
     g.add_argument("--results", default=d(os.environ.get("BENCHGAP_RESULTS", "results")),
                    help="results folder (default: $BENCHGAP_RESULTS or ./results)")
+    g.add_argument("--repeats", type=int, default=d(None),
+                   help="load tests at the reported limit (default 3); fewer is cheaper but "
+                        "less certain")
     g.add_argument("--ttft-ms", type=int, default=d(None),
                    help="p99 time-to-first-token target; a new value is a new experiment")
     return p
@@ -195,6 +198,10 @@ def main(argv: list[str] | None = None) -> int:
     a = parser().parse_args(argv)
     try:
         cfg = load_config(a.config)
+        if a.repeats is not None:
+            if a.repeats < 1:
+                raise ConfigError("--repeats must be at least 1")
+            cfg["search"]["repeats"] = a.repeats
         if a.ttft_ms is not None and a.ttft_ms != cfg["slo"]["ttft_p99_ms"]:
             # Results for different targets must never mix.
             cfg["slo"]["ttft_p99_ms"] = a.ttft_ms
@@ -213,8 +220,8 @@ def main(argv: list[str] | None = None) -> int:
         elif a.cmd == "estimate":
             hours = estimate_hours(cfg, a.rate)
             for k, v in hours.items():
-                print(f"{k:12}{v:6.1f} h")
-            print(f"{'total':12}{sum(hours.values()):6.1f} h")
+                print(f"{k:15}{v:6.1f} h")
+            print(f"{'total':15}{sum(hours.values()):6.1f} h")
         elif a.cmd in ("search", "explain", "floor"):
             cmd_gpu(cfg, a)
         elif a.cmd == "report":

@@ -33,6 +33,7 @@ class MockServer:
         self.waiting = self.running = 0
         self.queue_sum = self.prompt_tokens = 0.0
         self.count = 0
+        self.ttfts: list[float] = []
 
     async def completions(self, request: web.Request) -> web.StreamResponse:
         body = await request.json()
@@ -64,6 +65,7 @@ class MockServer:
         finally:
             self.running -= 1
         self.queue_sum += begin - now
+        self.ttfts.append(first - now)
         self.prompt_tokens += len(prompt)
         self.count += 1
         return resp
@@ -81,6 +83,9 @@ class MockServer:
         }
         text = "".join(f'{k}{{engine="0",model_name="{self.model}"}} {v}\n'
                        for k, v in rows.items())
+        for le in ("0.25", "0.5", "1.0", "2.5", "+Inf"):
+            below = sum(t <= float(le) for t in self.ttfts)
+            text += f'vllm:time_to_first_token_seconds_bucket{{engine="0",le="{le}"}} {below}\n'
         return web.Response(text=text)
 
     def app(self) -> web.Application:

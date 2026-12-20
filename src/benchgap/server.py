@@ -80,6 +80,21 @@ def parse_prometheus(text: str) -> dict[str, float]:
     return dict(totals)
 
 
+def count_slower(text: str, metric: str, seconds: float) -> float:
+    """Observations in a Prometheus histogram that are certainly above `seconds`.
+
+    Uses the first bucket edge at or above it, so the answer is never too high.
+    """
+    buckets: dict[float, float] = defaultdict(float)
+    for m in re.finditer(rf'^{re.escape(metric)}_bucket\{{(.*)\}}\s+(\S+)', text, re.M):
+        if le := re.search(r'\ble="([^"]+)"', m[1]):
+            buckets[float(le[1])] += float(m[2])
+    if not buckets:
+        return 0.0
+    edge = min(x for x in buckets if x >= seconds)
+    return buckets[max(buckets)] - buckets[edge]
+
+
 class Server:
     """A vLLM process we own ('managed') or any OpenAI-compatible URL ('external')."""
 
@@ -181,6 +196,16 @@ class Server:
             return parse_prometheus(self._request(self.s["metrics_path"], timeout=5))
         except (urllib.error.URLError, OSError):
             return {}
+
+    def slow_first_tokens(self, seconds: float) -> float:
+        """How many requests, since the server started, waited longer than `seconds`."""
+        if not self.s.get("metrics_path"):
+            return 0.0
+        try:
+            text = self._request(self.s["metrics_path"], timeout=5)
+        except (urllib.error.URLError, OSError):
+            return 0.0
+        return count_slower(text, "vllm:time_to_first_token_seconds", seconds)
 
     def wait_idle(self, timeout: float = 300) -> None:
         """Wait until work left by a previous (possibly killed) run has drained."""

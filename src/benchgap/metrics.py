@@ -43,8 +43,9 @@ def _pct(x: np.ndarray, p: float) -> float:
 def summarise(raw: dict[str, Any], *, target_ms: float, load: float,
               users: int | None = None, scheduled: np.ndarray | None = None) -> dict[str, Any]:
     """Metrics for one run. `users` set means closed loop, `scheduled` means open loop."""
-    if raw.get("timeout"):
-        return {"passed": False, "reasons": ["timeout"], "load": load, "achieved_rate": 0.0,
+    if raw.get("timeout") or raw.get("stopped_early"):
+        why = "timeout" if raw.get("timeout") else "ttft_p99"
+        return {"passed": False, "reasons": [why], "load": load, "achieved_rate": 0.0,
                 "warnings": []}
 
     start = np.asarray(raw["start_times"], float)
@@ -104,6 +105,7 @@ def summarise(raw: dict[str, Any], *, target_ms: float, load: float,
         "tpot_p50_ms": _pct(tpot, 50),
         "tpot_p99_ms": _pct(tpot, 99),
         "itl_p99_ms": raw.get("itl_ms", {}).get("p99"),
+        "latency_mean_s": float(lat[good].mean()),
         "output_tokens_per_s": float(out.sum() / raw["duration"]),
         "failed": raw["failed"],
         "client_lag_p99_ms": lag,
