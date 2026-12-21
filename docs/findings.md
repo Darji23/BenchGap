@@ -19,6 +19,11 @@ _Pending._
   p99 of 391 ms (150 requests, 2026-12-19), so 500 ms left little room for queueing. The
   target was changed before any capacity search was run.
 - Error: shortcut capacity / baseline capacity - 1, within the same window.
+- Lost connections: in three runs (A at 1.574 and 1.619 requests/s, E at 3.966), 1 of 2,000
+  requests failed with a dropped connection while p99 was within the target. vLLM closes idle
+  connections after 5 s, but its load tester reuses them for up to 60 s. Such runs say nothing
+  about capacity, so they are repeated and the broken files are kept. Later runs also raise
+  the server's limit to 300 s. The pass rule did not change.
 
 ## Why each gap exists
 

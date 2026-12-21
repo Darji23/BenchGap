@@ -140,7 +140,10 @@ class Server:
         if self.healthy():
             raise ServerError(f"something is already running at {self.base_url}; stop it first")
         # Dev mode adds /reset_prefix_cache. It is safe only because we bind to localhost.
-        env = {**os.environ, "VLLM_SERVER_DEV_MODE": "1", "PYTHONHASHSEED": "0"}
+        # vLLM closes idle connections after 5 s, but its load tester reuses them for 60 s.
+        # A request sent just as one closes is lost, so let the client close them instead.
+        env = {**os.environ, "VLLM_SERVER_DEV_MODE": "1", "PYTHONHASHSEED": "0",
+               "VLLM_HTTP_TIMEOUT_KEEP_ALIVE": "300"}
         self.log_path.parent.mkdir(parents=True, exist_ok=True)
         with open(self.log_path, "a") as log:
             self.proc = subprocess.Popen(self.command(), stdout=log, stderr=log, env=env,

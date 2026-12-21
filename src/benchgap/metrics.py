@@ -40,6 +40,21 @@ def _pct(x: np.ndarray, p: float) -> float:
     return float(np.percentile(x, p)) * 1000
 
 
+CONNECTION_ERRORS = ("ServerDisconnectedError", "ClientOSError", "ConnectionResetError",
+                     "ClientConnectorError")
+
+
+def connection_dropped(raw: dict[str, Any], reasons: list[str]) -> bool:
+    """True if lost connections are the ONLY thing wrong with a run.
+
+    That says nothing about how much load the server can take. A run that also missed
+    the latency target failed on its own, whatever happened to the lost requests.
+    """
+    samples = raw.get("error_samples") or []
+    return reasons == ["failed_requests"] and bool(samples) and all(
+        any(name in e for name in CONNECTION_ERRORS) for e in samples)
+
+
 def summarise(raw: dict[str, Any], *, target_ms: float, load: float,
               users: int | None = None, scheduled: np.ndarray | None = None) -> dict[str, Any]:
     """Metrics for one run. `users` set means closed loop, `scheduled` means open loop."""

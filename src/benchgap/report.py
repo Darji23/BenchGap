@@ -35,8 +35,9 @@ def load_runs(cfg, results) -> dict[tuple[str, str], list[dict]]:
         rec = load_record(f)
         spec = rec["meta"]["spec"]
         if spec["num_requests"] == cfg["trace"]["num_requests"]:
-            runs.setdefault((spec["workload"], spec["window"]), []).append(
-                summarise_record(rec, cfg))
+            summary = summarise_record(rec, cfg)
+            if not summary["connection_dropped"]:  # the retry counts, not the broken run
+                runs.setdefault((spec["workload"], spec["window"]), []).append(summary)
     return runs
 
 

@@ -229,3 +229,47 @@ def test_shortcuts_start_near_the_baseline(small):
         assert search_one(cfg, runner, tmp / "res", w, "w0").status == "ok"
         assert not any("-n200-" in x for x in lines)   # no short runs
     assert base
+
+
+def _lose_connections(times, error="aiohttp.client_exceptions.ServerDisconnectedError: x"):
+    """A backend whose first `times` runs each lose one request."""
+    class Dropping(SimBackend):
+        calls = 0
+
+        def execute(self, spec, path):
+            raw, server = super().execute(spec, path)
+            self.calls += 1
+            if self.calls <= times:
+                raw = {**raw, "failed": 1, "ok": [False, *raw["ok"][1:]],
+                       "error_samples": [error]}
+            return raw, server
+    return Dropping()
+
+
+def test_dropped_connection_is_retried_and_the_broken_file_kept(small):
+    cfg, tmp = small
+    root = tmp / "wl"
+    backend, spec = _lose_connections(1), Spec("baseline", "w0", 0.5, 300)
+    first = Runner(cfg, backend, tmp / "r", root, log=quiet).run(spec)
+    assert first["passed"] and backend.calls == 2
+    files = sorted(p.name for p in (tmp / "r").rglob("*.json.gz"))
+    assert files == [f"{spec.key}-retry1.json.gz", f"{spec.key}.json.gz"]
+    again = Runner(cfg, backend, tmp / "r", root, log=quiet).run(spec)
+    assert again["passed"] and backend.calls == 2  # both files reused
+
+
+def test_connections_that_keep_dropping_stop_the_search(small):
+    cfg, tmp = small
+    root = tmp / "wl"
+    with pytest.raises(RunError, match="lost connections"):
+        Runner(cfg, _lose_connections(99), tmp / "r", root, log=quiet).run(
+            Spec("baseline", "w0", 0.5, 300))
+
+
+def test_errors_from_the_server_still_count_as_a_failure(small):
+    cfg, tmp = small
+    root = tmp / "wl"
+    backend = _lose_connections(1, error="Service Unavailable")
+    s = Runner(cfg, backend, tmp / "r", root, log=quiet).run(
+        Spec("baseline", "w0", 0.5, 300))
+    assert s["reasons"] == ["failed_requests"] and backend.calls == 1

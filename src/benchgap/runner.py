@@ -21,6 +21,9 @@ from .trace import sha256_file
 from .workloads import CLOSED_LOOP, Workload, read, workload_path
 
 
+MAX_RETRIES = 2  # extra attempts when a run only lost a connection
+
+
 class RunError(RuntimeError):
     """The test itself broke. This is never treated as 'the server is too slow'."""
 
@@ -194,10 +197,23 @@ class Runner:
         return self._shas[path]
 
     def run(self, spec: Spec) -> dict[str, Any]:
+        """Run one load test, or reuse it. Repeats a test that only lost a connection.
+
+        The broken file is kept, and the new attempt is saved next to it.
+        """
+        for attempt in range(MAX_RETRIES + 1):
+            summary = self._run_once(spec, f"{spec.key}{f'-retry{attempt}' if attempt else ''}")
+            if not summary["connection_dropped"]:
+                return summary
+            self.log("    A dropped connection, not a slow server. This test does not count.")
+        raise RunError(f"{spec.workload}/{spec.window} {spec.key} lost connections "
+                       f"{MAX_RETRIES + 1} times. Look at the vLLM log before going on.")
+
+    def _run_once(self, spec: Spec, name: str) -> dict[str, Any]:
         path = workload_path(self.workloads, spec.window, spec.workload)
         if not path.exists():
             raise RunError(f"{path} is missing; run `benchgap build` first")
-        file = self.raw_dir / spec.workload / spec.window / f"{spec.key}.json.gz"
+        file = self.raw_dir / spec.workload / spec.window / f"{name}.json.gz"
         identity = {"fingerprint": self.fingerprint, "workload_sha256": self._sha(path),
                     "synthetic": self.backend.synthetic}
         if file.exists():
@@ -213,7 +229,7 @@ class Runner:
                 about = ("" if spec.closed else
                          f", at least {spec.num_requests / spec.load / 60:.0f} min")
                 self.log(f"  {time.strftime('%H:%M')} running {spec.workload}/{spec.window} "
-                         f"{spec.key}: {spec.num_requests} requests{about} ...")
+                         f"{name}: {spec.num_requests} requests{about} ...")
             raw, server = self.backend.execute(spec, path)
             self.new_runs += 1
             record = {"meta": {**identity, "spec": asdict(spec), "env": self.backend.env,
@@ -225,10 +241,10 @@ class Runner:
         verdict = "pass" if summary["passed"] else "FAIL " + ",".join(summary["reasons"])
         warn = f"  warning: {','.join(summary['warnings'])}" if summary["warnings"] else ""
         if record["raw"].get("stopped_early"):
-            self.log(f"  {spec.workload}/{spec.window} {spec.key}: FAIL, stopped early because "
+            self.log(f"  {spec.workload}/{spec.window} {name}: FAIL, stopped early because "
                      f"p99 can no longer pass{' (cached)' if cached else ''}")
             return summary
-        self.log(f"  {spec.workload}/{spec.window} {spec.key}: "
+        self.log(f"  {spec.workload}/{spec.window} {name}: "
                  f"p99 TTFT {summary.get('ttft_p99_ms', float('nan')):.0f} ms, "
                  f"{summary['achieved_rate']:.2f} req/s  {verdict}"
                  f"{' (cached)' if cached else ''}{warn}")
@@ -260,6 +276,7 @@ def summarise_record(record: dict[str, Any], cfg: dict[str, Any],
     server = {k: v for k, v in record["server"].items() if k != "timeline"}
     if (server.get("client_cpu_p95") or 0) > 90:
         s["warnings"] = [*s["warnings"], "client_cpu"]
+    s["connection_dropped"] = metrics.connection_dropped(record["raw"], s["reasons"])
     return {**s, **server, "rep": spec.rep, "num_requests": spec.num_requests}
 
 
