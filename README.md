@@ -10,53 +10,101 @@ shortcuts, in percent, GPUs and dollars, and uses the server's own metrics to sa
 
 One NVIDIA L4, vLLM 0.35.0, Qwen3-4B, 2,000 requests of real
 [BurstGPT](https://github.com/HPMLL/BurstGPT) traffic (window w0). **Capacity** is the highest
-request rate at which 99% of requests get their first token within 1 second.
+request rate at which 99% of requests get their first token within 1 second, with no failed
+requests and no growing queue. Every number below is in [results/summary.csv](results/summary.csv)
+and [results/report.md](results/report.md); every individual run is in
+[results/runs.csv](results/runs.csv).
 
-**Four of the five shortcuts said this GPU can handle more than it can.** With real traffic, it
-handles 1.62 requests/s. A test with a fixed number of users said 2.52.
+### 1. Capacity: four of five shortcuts overstate it
 
-| Test | What it simplifies | Capacity (req/s) | Error | GPUs for 100 req/s |
-|---|---|---|---|---|
-| **Baseline** | Nothing: real lengths, real timing | **1.62** | - | **62** |
-| A | Every request has the average length | 1.98 | +22% | 51 (11 too few) |
-| B | Requests arrive evenly, no bursts | 1.97 | +22% | 51 (11 too few) |
-| C | Fixed users who wait for each reply | 2.52 | +55% | 40 (22 too few) |
-| D | No shared prompt text | 1.41 | -13% | 72 (10 too many) |
-| E | All prompts cut from the same text | 4.08 | +152% | 25 (37 too few) |
+| Test | What it simplifies | Capacity (req/s) | Error | GPUs for 100 req/s | Cost gap per month* |
+|---|---|---|---|---|---|
+| **Baseline** | Nothing: real lengths, real timing | **1.62** | - | **62** | - |
+| A | Every request has the average length | 1.98 | +22% | 51 | $5,600 short |
+| B | Requests arrive evenly, no bursts | 1.97 | +22% | 51 | $5,600 short |
+| C | Fixed users who wait for each reply | 2.52 | +55% | 40 | $11,200 short |
+| D | No shared prompt text | 1.41 | -13% | 72 | $5,100 wasted |
+| E | All prompts cut from the same text | 4.08 | +152% | 25 | $18,900 short |
+
+\* At an example price of $0.70 per GPU-hour.
 
 ![Error of each shortcut](results/charts/benchmark_error.png)
 
-**What happens if you trust them.** Real traffic, sent at the rate each shortcut called safe:
+### 2. What happens if you trust them
 
-| Shortcut | Rate it called safe | p99 wait for the first token | Mean queue time | Preemptions |
-|---|---|---|---|---|
-| A | 1.98 req/s | 30.6 s | 5.4 s | 200 |
-| B | 1.97 req/s | 29.1 s | 5.1 s | 203 |
-| C | 2.52 req/s | 82.8 s, and still growing | 23.0 s | 284 |
+The baseline traffic, run in full at the rate each shortcut called safe:
 
-At its own capacity, the baseline had 14 to 18 preemptions per run. A 22% error is not a
-slightly slower service: past the real limit, requests pile up and waits jump from under 1
-second to about 30.
+| Shortcut | Rate sent | Completed | First token p50 | First token p99 | Per token p50 | Whole answer, mean | p99 | Queue time, mean | Preemptions |
+|---|---|---|---|---|---|---|---|---|---|
+| A | 1.98 req/s | 1.93 | 354 ms | **30.6 s** | 76 ms | 27.3 s | 104 s | 5.4 s | 200 |
+| B | 1.97 req/s | 1.92 | 357 ms | **29.1 s** | 76 ms | 26.9 s | 104 s | 5.1 s | 203 |
+| C | 2.52 req/s | 2.26 | 725 ms | **82.8 s** | 109 ms | 48.7 s | 152 s | 23.0 s | 284 |
+| *Baseline at its capacity* | *1.62 req/s* | *1.60* | *256 ms* | *888 ms* | *62 ms* | *17.3 s* | *71 s* | *11 ms* | *16* |
 
-**Why**, from the server's metrics:
-- **A, B and C** hide the moments when many requests, or long ones, arrive together. In those
-  moments the GPU's memory for requests in progress (KV cache) fills up, vLLM pushes requests
-  out (preemptions), and the queue grows. A and B kept queue times of 2 to 3 ms where real
-  traffic at the same rate queued for over 5 seconds.
-- **C** also lets the load slow down when the server does, so the queue never builds. At its
-  capacity a typical answer streamed 65% slower than in the baseline: 103 against 62 ms per
-  token, 25.7 against 17.3 s per answer.
-- **D and E** change how much prompt text the cache can reuse: 0% and 95% against 19%. E is an
-  extreme case, and its slowest 1% of answers streamed at 232 ms per token against 133.
+- **The damage is in the tail.** At A's rate the median user still waits only 354 ms for the
+  first token, but 1 in 100 waits 30 seconds. An average-latency check would miss it.
+- **Past the limit, the server stops keeping up.** At C's rate it completed 2.26 of the 2.52
+  req/s sent, and the queue was still growing when the test ended.
+- **Whole answers slow down too:** 27 to 49 seconds on average, against 17 at capacity.
 
-Example cost at $0.70 per GPU-hour: C's 22 missing GPUs are about $11,200 a month, E's 37 about
-$18,900. Every number here is in [results/report.md](results/report.md) and
-[results/summary.csv](results/summary.csv); details in [docs/findings.md](docs/findings.md).
+![p99 first-token wait against load, baseline and each shortcut](results/charts/latency_vs_rate.png)
 
-**How far to trust it.** One GPU, one model and one 2,000-request stretch of traffic. Prompt
-text is random and the 50% prompt sharing is assumed, which matters most for D and E. The
-search stops within 5%, and the final load ran 2 or 3 times, so treat gaps under about 10% as
-noise. Pass or fail looks only at the first token.
+### 3. What users and the server see at each capacity
+
+Mean over the passing repeats at each test's limit.
+
+| Test | First token p50 / p95 / p99 | Per token p50 / p99 | Whole answer, mean / p99 | Completed req/s | Output tokens/s | Requests in progress | Queue time | Peak KV cache | Preemptions per run | Cache hit rate |
+|---|---|---|---|---|---|---|---|---|---|---|
+| Baseline | 256 / 608 / 888 ms | 62 / 133 ms | 17.3 / 71 s | 1.60 | 392 | 28 | 11 ms | 100% | 16 | 19% |
+| A | 271 / 556 / 853 ms | 71 / 117 ms | 18.2 / 29 s | 1.96 | 483 | 36 | 2 ms | 91% | 0 | 19% |
+| B | 215 / 442 / 554 ms | 68 / 128 ms | 17.6 / 64 s | 1.90 | 468 | 34 | 3 ms | 100% | 4 | 19% |
+| C | 388 / 753 / 959 ms | 103 / 139 ms | 25.7 / 91 s | 2.50 | 601 | 64 | 88 ms | 100% | 4 | 19% |
+| D | 267 / 610 / 852 ms | 61 / 132 ms | 16.7 / 70 s | 1.39 | 342 | 23 | 7 ms | 100% | 6 | 0% |
+| E | 233 / 639 / 782 ms | 71 / 232 ms | 24.1 / 107 s | 3.81 | 936 | 92 | 0 ms | 80% | 0 | 95% |
+
+"Requests in progress" is completed rate × mean answer time. "Per token" is the time between
+output tokens after the first; it is recorded, not part of the target.
+
+### 4. Why each shortcut is wrong
+
+The report names a cause only when the server's own metrics moved the matching way.
+
+- **The real limit is memory, hit in bursts.** At capacity the baseline averages 28 requests
+  in progress, yet its KV cache (GPU memory for requests in progress) fills and vLLM preempts
+  about 16 requests per run. Bursts and stretches of long requests push it over, not the
+  average load.
+- **A (average length)** never reaches that state: at its limit the cache peaked at 91% with no
+  preemptions, so it measures a different, easier bottleneck. Real traffic at A's rate
+  preempted 200 requests and queued for 5.4 s on average, against 2 ms in A.
+- **B (no bursts)** fills the cache only at its very limit (3 or 4 preemptions). Real traffic at
+  B's rate: 203 preemptions, 5.1 s mean queue, against 3 ms in B.
+- **C (fixed users)** slows its own load when the server slows down, so the queue never runs
+  away: 88 ms mean queue against 23 s for real traffic at the same rate. It held 64 requests in
+  progress, 2.3 times the baseline's average, and paid for it in streaming speed: 103 against
+  62 ms per token at the median.
+- **D and E** change how much prompt text the cache reuses: 0% and 95% against 19%. D
+  understates capacity. E is an extreme case: 92 requests in progress, no preemptions, but its
+  slowest answers streamed at 232 ms per token against 133.
+
+The preemption and queue figures are measurements. That they are the mechanism is the most
+likely reading, not something isolated by a separate test.
+
+![GPUs each test would tell you to buy](results/charts/gpus_needed.png)
+
+### 5. How far to trust it
+
+- **Checked:** every final load passed 2 or 3 full 2,000-request runs with no failed requests
+  and no client warnings; the server logs show no errors; `benchgap report` on a copy of the raw
+  runs reproduces `summary.csv` exactly. Three runs that only lost a connection were repeated,
+  and the broken files are kept.
+- **Noise:** capacity is resolved to about 5%, and p99 at the limit varied by up to 9% between
+  repeats (baseline 855 to 934 ms). Treat gaps under about 10% as noise.
+- **Scope:** one GPU, one model, one 2,000-request stretch of traffic. Prompt text is random,
+  and the 50% prompt sharing is assumed, which matters most for D and E.
+- **Target:** pass or fail looks only at the first token. Section 3 shows what that leaves out:
+  C's capacity comes with slower streaming.
+
+Full method and caveats: [docs/findings.md](docs/findings.md).
 
 ## What it compares
 

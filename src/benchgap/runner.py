@@ -277,7 +277,8 @@ def summarise_record(record: dict[str, Any], cfg: dict[str, Any],
     if (server.get("client_cpu_p95") or 0) > 90:
         s["warnings"] = [*s["warnings"], "client_cpu"]
     s["connection_dropped"] = metrics.connection_dropped(record["raw"], s["reasons"])
-    return {**s, **server, "rep": spec.rep, "num_requests": spec.num_requests}
+    return {**s, **server, "rep": spec.rep, "num_requests": spec.num_requests,
+            "full": spec.full, "stopped_early": bool(record["raw"].get("stopped_early"))}
 
 
 __all__ = ["Pause", "Runner", "RunError", "ServerError", "SimBackend", "Spec", "VllmBench",

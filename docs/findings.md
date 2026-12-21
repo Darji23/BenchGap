@@ -24,61 +24,54 @@ short (about $11,200) and E 37 short (about $18,900). D buys 10 too many (about 
 
 **Real traffic at the rate each shortcut called safe** (explain stage, one full run each):
 
-| Shortcut | Rate | p99 first token | Mean queue time | Preemptions |
-|---|---|---|---|---|
-| A | 1.982 req/s | 30.6 s | 5.4 s | 200 |
-| B | 1.968 req/s | 29.1 s | 5.1 s | 203 |
-| C | 2.516 req/s | 82.8 s, queue still growing | 23.0 s | 284 |
+| Shortcut | Rate sent | Completed | First token p50 / p99 | Per token p50 | Whole answer, mean / p99 | Queue time, mean | Peak KV cache | Preemptions |
+|---|---|---|---|---|---|---|---|---|
+| A | 1.982 req/s | 1.93 | 354 ms / 30.6 s | 76 ms | 27.3 / 103.7 s | 5.4 s | 100% | 200 |
+| B | 1.968 req/s | 1.92 | 357 ms / 29.1 s | 76 ms | 26.9 / 103.8 s | 5.1 s | 100% | 203 |
+| C | 2.516 req/s | 2.26 | 725 ms / 82.8 s, queue still growing | 109 ms | 48.7 / 151.6 s | 23.0 s | 100% | 284 |
 
-**Beyond the first token** (recorded, not part of the target), mean of the passing repeats:
+The median first-token wait stayed under 1 second in all three; the failure is in the tail.
 
-| Test | Per token, median | Per token, p99 | Whole answer, mean | Output tokens/s |
-|---|---|---|---|---|
-| Baseline | 62 ms | 133 ms | 17.3 s | 392 |
-| A | 71 ms | 117 ms | 18.2 s | 483 |
-| B | 68 ms | 128 ms | 17.6 s | 468 |
-| C | 103 ms | 139 ms | 25.7 s | 601 |
-| D | 61 ms | 132 ms | 16.7 s | 342 |
-| E | 71 ms | 232 ms | 24.1 s | 936 |
+**At each capacity** (mean over the passing repeats; from `summary.csv`):
 
-## Method
+| Test | First token p50 / p95 / p99 | Per token p50 / p99 | Longest gap between tokens, p99 | Whole answer, mean / p99 | Completed req/s | Output tokens/s | Requests in progress | Queue time | Peak KV cache | Preemptions per run | Cache hit rate |
+|---|---|---|---|---|---|---|---|---|---|---|---|
+| Baseline | 256 / 608 / 888 ms | 62 / 133 ms | 345 ms | 17.3 / 71.3 s | 1.60 | 392 | 28 | 11.0 ms | 100% | 15.7 | 19% |
+| A | 271 / 556 / 853 ms | 71 / 117 ms | 263 ms | 18.2 / 29.0 s | 1.96 | 483 | 36 | 1.6 ms | 91% | 0 | 19% |
+| B | 215 / 442 / 554 ms | 68 / 128 ms | 326 ms | 17.6 / 63.5 s | 1.90 | 468 | 34 | 3.0 ms | 100% | 3.7 | 19% |
+| C | 388 / 753 / 959 ms | 103 / 139 ms | 396 ms | 25.7 / 90.6 s | 2.50 | 601 | 64 | 88.0 ms | 100% | 3.5 | 19% |
+| D | 267 / 610 / 852 ms | 61 / 132 ms | 347 ms | 16.7 / 69.9 s | 1.39 | 342 | 23 | 6.5 ms | 100% | 6.0 | 0% |
+| E | 233 / 639 / 782 ms | 71 / 232 ms | 281 ms | 24.1 / 107.3 s | 3.81 | 936 | 92 | 0.0 ms | 80% | 0 | 95% |
 
-- Trace: BurstGPT v2.0 part 1, conversation logs, failed requests and those over 4,096 total
-  tokens removed. 2,000 consecutive requests per window, spanning under 10 hours.
-- Window rule, fixed in advance: the three non-overlapping windows closest to the median
-  burstiness, plus one near the 90th percentile.
-- Capacity: the highest request rate with p99 time-to-first-token under the target, no failed
-  requests and no queue still growing at the end.
-- Target: 1,000 ms, not the planned 500 ms. With one user and no queue, the L4 already had a
-  p99 of 391 ms (150 requests, 2026-12-19), so 500 ms left little room for queueing. The
-  target was changed before any capacity search was run.
-- Error: shortcut capacity / baseline capacity - 1, within the same window.
-- Lost connections: in three runs (A at 1.574 and 1.619 requests/s, E at 3.966), 1 of 2,000
-  requests failed with a dropped connection while p99 was within the target. vLLM closes idle
-  connections after 5 s, but its load tester reuses them for up to 60 s. Such runs say nothing
-  about capacity, so they are repeated and the broken files are kept. Later runs also raise
-  the server's limit to 300 s. The pass rule did not change.
+Requests in progress = completed rate × mean answer time (Little's law). Every run, including
+those that stopped early, is listed in [results/runs.csv](../results/runs.csv) and in the last
+table of [results/report.md](../results/report.md).
 
 ## Why each gap exists
 
 The report names a cause only when the server's metrics moved the matching way.
 
-- **A and B: queueing.** At the rate each called safe, real traffic queued for 5.4 s and 5.1 s
-  on average, against 2 ms (A) and 3 ms (B) in the shortcuts themselves. With real traffic the
-  KV cache was full and vLLM preempted about 200 requests per run; A had none and B 3 or 4.
-  Real traffic brings stretches of long requests (A hides them) and bursts of arrivals (B hides
-  them), and those stretches, not the average, fill the cache.
-- **C: queueing, and the load slows down with the server.** Mean queue time 88 ms against 23 s
-  for real traffic at the same rate, where the server completed only 2.26 of the 2.52 req/s
-  sent. C kept 65 requests in progress, about the cache's limit; the baseline averages about
-  28 (1.6 req/s × 17.3 s) but goes far above that in bursts. C's capacity came with slower
-  streaming: 103 against 62 ms per token at the median. Its p99 per token, 139 ms, was close
-  to the baseline's 133 ms.
-- **D and E: prefix cache.** Cache hit rate 0% (D) and 95% (E) against 19% in the baseline.
-  E's capacity also came with a slow tail: 232 against 133 ms per token at p99.
+- **The baseline's limit is memory, reached in bursts.** It averages 28 requests in progress at
+  capacity, but its KV cache peaks at 100% and vLLM preempts about 16 requests per run. The
+  first failing loads (1.665 and 1.712 req/s) stopped early, so no full run shows the step in
+  between.
+- **A: a different bottleneck.** At A's limit the cache peaked at 91% with no preemptions, and
+  A's failing run at 2.081 req/s (1,006 ms) also had none. With every request the same length,
+  the server never hits the memory-full state that real traffic reaches at a lower rate. Real
+  traffic at A's rate: 200 preemptions and 5.4 s mean queue, against 1.6 ms in A.
+- **B: bursts.** B fills the cache only at its limit (3 or 4 preemptions per run). Real traffic
+  at B's rate: 203 preemptions and 5.1 s mean queue, against 3.0 ms in B.
+- **C: the load slows down with the server.** Mean queue 88 ms, against 23 s for real traffic
+  at the same rate, where the server completed only 2.26 of the 2.52 req/s sent. C held 64
+  requests in progress, 2.3 times the baseline's average, and its capacity came with slower
+  streaming: 103 against 62 ms per token at the median, 25.7 against 17.3 s per answer. Its p99
+  per token, 139 ms, was close to the baseline's 133 ms.
+- **D and E: prefix cache.** Cache hit rate 0% (D) and 95% (E) against 19%. E held 92 requests
+  in progress with no preemptions, because most of each prompt was already in the cache; its
+  slowest answers streamed at 232 against 133 ms per token at p99.
 
-The preemption counts and the 28-request average are measurements; that they are the
-mechanism is the most likely reading, not something isolated by a separate test.
+The preemption and queue figures are measurements. That they are the mechanism is the most
+likely reading, not something isolated by a separate test.
 
 ## How the numbers were checked
 

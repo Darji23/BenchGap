@@ -42,7 +42,8 @@ def test_pipeline_to_report(small):
     assert set(rows) == set(wl.WORKLOADS)
     assert rows["baseline"]["synthetic"] == "True"
     assert float(rows["D"]["error"]) < 0 < float(rows["E"]["error"])
-    assert "Beyond the first token" in report and "called safe" in report
+    assert "What users see" in report and "called safe" in report and "Every full-length run" in report
+    assert (tmp / "res/runs.csv").exists()
     assert rows["B"]["baseline_at_rate_load"] and rows["B"]["tpot_p50_ms"]
 
 

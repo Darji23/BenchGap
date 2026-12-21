@@ -19,6 +19,14 @@ from .runner import load_record, summarise_record  # noqa: E402
 from .workloads import DESCRIPTIONS, WORKLOADS  # noqa: E402
 
 HOURS_PER_MONTH = 730
+# Recorded for every run. Only p99 time-to-first-token decides pass or fail.
+USER_METRICS = ("ttft_p50_ms", "ttft_p95_ms", "ttft_p99_ms", "tpot_p50_ms", "tpot_p99_ms",
+                "itl_p99_ms", "latency_mean_s", "latency_p99_s")
+SERVER_METRICS = ("achieved_rate", "output_tokens_per_s", "queue_time_mean_ms",
+                  "peak_kv_usage", "preemptions", "prefix_cache_hit_rate")
+RUN_COLUMNS = ("workload", "window", "run", "num_requests", "load", "counts", "passed",
+               "reasons", "stopped_early", "connection_dropped", "full", *USER_METRICS,
+               *SERVER_METRICS, "warnings")
 INK, MUTED, GRID = "#191919", "#666666", "#e4e4e4"
 BLUE, ORANGE, RED = "#257de0", "#f47230", "#ec4647"
 SHORTCUTS = [w for w in WORKLOADS if w != "baseline"]
@@ -28,17 +36,42 @@ class ReportError(RuntimeError):
     pass
 
 
-def load_runs(cfg, results) -> dict[tuple[str, str], list[dict]]:
-    """Full-length runs only; short runs are just search hints."""
-    runs: dict[tuple[str, str], list[dict]] = {}
+def all_runs(cfg, results) -> list[dict]:
+    """Every saved run, short and broken ones included, each with its file name."""
+    out = []
     for f in sorted((Path(results) / "raw" / cfg["experiment"]).rglob("*.json.gz")):
         rec = load_record(f)
         spec = rec["meta"]["spec"]
-        if spec["num_requests"] == cfg["trace"]["num_requests"]:
-            summary = summarise_record(rec, cfg)
-            if not summary["connection_dropped"]:  # the retry counts, not the broken run
-                runs.setdefault((spec["workload"], spec["window"]), []).append(summary)
+        out.append({"workload": spec["workload"], "window": spec["window"],
+                    "run": f.name[:-len(".json.gz")], **summarise_record(rec, cfg)})
+    return out
+
+
+def counts(run: dict, cfg) -> bool:
+    """Full length and not broken. Short runs only located the limit."""
+    return (run["num_requests"] == cfg["trace"]["num_requests"]
+            and not run["connection_dropped"])
+
+
+def load_runs(cfg, results) -> dict[tuple[str, str], list[dict]]:
+    """Full-length runs only; short runs are just search hints."""
+    runs: dict[tuple[str, str], list[dict]] = {}
+    for r in all_runs(cfg, results):
+        if counts(r, cfg):  # a retry counts, not the broken run before it
+            runs.setdefault((r["workload"], r["window"]), []).append(r)
     return runs
+
+
+def final_runs(cap: dict, runs: list[dict]) -> list[dict]:
+    """The passing repeats at the reported limit, recomputed from the raw files."""
+    return [r for r in runs if r["load"] == cap["limit"] and r["passed"] and not r["full"]]
+
+
+def in_progress(rows: list[dict]) -> float | None:
+    """Average requests inside the server (Little's law: completed rate x time each)."""
+    vals = [r["achieved_rate"] * r["latency_mean_s"] for r in rows
+            if r.get("achieved_rate") and r.get("latency_mean_s")]
+    return st.mean(vals) if vals else None
 
 
 def _mean(rows: list[dict], key: str) -> float | None:
@@ -95,22 +128,16 @@ def build_rows(cfg, caps, runs) -> list[dict[str, Any]]:
             "capacity_rps": c, "limit": cap["limit"], "first_fail": cap["first_fail"],
             "ttft_p99_ms_min": min((r["ttft_p99_ms"] for r in good), default=None),
             "ttft_p99_ms_max": max((r["ttft_p99_ms"] for r in good), default=None),
-            "queue_time_mean_ms": _mean(good, "queue_time_mean_ms"),
-            "prefix_cache_hit_rate": _mean(good, "prefix_cache_hit_rate"),
-            "peak_kv_usage": _mean(good, "peak_kv_usage"),
-            "preemptions": _mean(good, "preemptions"),
-            # What users would see at this load, beyond the first token.
-            "tpot_p50_ms": _mean(good, "tpot_p50_ms"),
-            "tpot_p99_ms": _mean(good, "tpot_p99_ms"),
-            "latency_mean_s": _mean(good, "latency_mean_s"),
-            "output_tokens_per_s": _mean(good, "output_tokens_per_s"),
             "warnings": " ".join(sorted({w for r in cap["repeats"] for w in r["warnings"]})),
             # Real traffic at the rate this shortcut called safe (from the explain stage).
-            "baseline_at_rate_load": None, "baseline_at_rate_ttft_p99_ms": None,
-            "baseline_at_rate_queue_time_mean_ms": None, "baseline_at_rate_preemptions": None,
+            **{f"baseline_at_rate_{k}": None for k in ("load", *USER_METRICS, *SERVER_METRICS)},
             "error": None, "gpus": None, "gpu_shortfall": None, "monthly_usd_gap": None,
             "cause": "",
         }
+        # What users and the server saw at the limit: mean over the passing repeats.
+        final = final_runs(cap, runs.get((workload, window), []))
+        row.update({k: _mean(final, k) for k in (*USER_METRICS, *SERVER_METRICS)})
+        row["requests_in_progress"] = in_progress(final)
         if c:
             row["gpus"] = gpus(rep["example_load_rps"], c)
             if base and base["capacity_rps"] and workload != "baseline":
@@ -121,10 +148,9 @@ def build_rows(cfg, caps, runs) -> list[dict[str, Any]]:
                                           * HOURS_PER_MONTH)
                 ref = baseline_near(runs.get(("baseline", window), []), c)
                 if workload in ("A", "B", "C") and ref:
-                    row.update(baseline_at_rate_load=ref[0]["load"],
-                               baseline_at_rate_ttft_p99_ms=_mean(ref, "ttft_p99_ms"),
-                               baseline_at_rate_queue_time_mean_ms=_mean(ref, "queue_time_mean_ms"),
-                               baseline_at_rate_preemptions=_mean(ref, "preemptions"))
+                    row["baseline_at_rate_load"] = ref[0]["load"]
+                    row.update({f"baseline_at_rate_{k}": _mean(ref, k)
+                                for k in (*USER_METRICS, *SERVER_METRICS)})
                 if workload in SHORTCUTS:
                     row["cause"] = explain(workload, row["error"], cap, base,
                                            runs.get(("baseline", window), []),
@@ -251,7 +277,7 @@ def _fmt(x, spec: str, none: str = "-") -> str:
     return none if x is None else format(x, spec)
 
 
-def write_markdown(cfg, rows, made, out: Path, synthetic: bool) -> None:
+def write_markdown(cfg, rows, runs, made, out: Path, synthetic: bool) -> None:
     lines = [f"# BenchGap report: {cfg['experiment']}", ""]
     if synthetic:
         lines += ["> **Simulated data from a toy server. These are not GPU measurements.**", ""]
@@ -269,31 +295,72 @@ def write_markdown(cfg, rows, made, out: Path, synthetic: bool) -> None:
             cap = "below the search range"
         lines.append(f"| {r['workload']} | {r['window']} | {cap} | {_fmt(r['error'], '+.0%')} | "
                      f"{_fmt(r['gpus'], 'd')} | {_fmt(r['gpu_shortfall'], '+d')} | {r['cause']} |")
-    lines += ["", "**Beyond the first token**, at each capacity: time per output token "
-              "(median and p99) and the average time for a whole answer. These are recorded, "
-              "not part of the target.", "",
-              "| Workload | Window | Per token, median | Per token, p99 | Whole answer |",
-              "|---|---|---|---|---|"]
+    def u(x, spec: str, unit: str = "") -> str:
+        return "-" if x is None else f"{format(x, spec)}{unit}"
+    f1, f0, pct = (lambda x: _fmt(x, ".1f")), (lambda x: _fmt(x, ".0f")), (lambda x: _fmt(x, ".0%"))
+    secs = lambda ms: None if ms is None else ms / 1000  # noqa: E731
+    lines += ["", "## What users see at each capacity", "",
+              "Mean over the passing repeats at the reported limit. Only p99 time to first "
+              "token decides pass or fail; the rest is recorded.", "",
+              "| Workload | Window | First token p50 | p95 | p99 | Per token p50 | p99 | "
+              "Longest gap between tokens, p99 | Whole answer, mean | p99 |",
+              "|---|---|---|---|---|---|---|---|---|---|"]
     for r in rows:
-        lines.append(f"| {r['workload']} | {r['window']} | {_fmt(r['tpot_p50_ms'], '.0f')} ms | "
-                     f"{_fmt(r['tpot_p99_ms'], '.0f')} ms | {_fmt(r['latency_mean_s'], '.1f')} s |")
-    real = [r for r in rows if r["baseline_at_rate_ttft_p99_ms"] is not None]
+        lines.append(f"| {r['workload']} | {r['window']} | {u(r['ttft_p50_ms'], '.0f', ' ms')} | "
+                     f"{u(r['ttft_p95_ms'], '.0f', ' ms')} | {u(r['ttft_p99_ms'], '.0f', ' ms')} | "
+                     f"{u(r['tpot_p50_ms'], '.0f', ' ms')} | {u(r['tpot_p99_ms'], '.0f', ' ms')} | "
+                     f"{u(r['itl_p99_ms'], '.0f', ' ms')} | {u(r['latency_mean_s'], '.1f', ' s')} | "
+                     f"{u(r['latency_p99_s'], '.1f', ' s')} |")
+    lines += ["", "## Inside the server at each capacity", "",
+              "| Workload | Window | Completed req/s | Output tokens/s | Requests in progress, "
+              "mean | Queue time, mean | Peak KV cache use | Preemptions per run | "
+              "Prefix cache hit rate |", "|---|---|---|---|---|---|---|---|---|"]
+    for r in rows:
+        lines.append(f"| {r['workload']} | {r['window']} | {_fmt(r['achieved_rate'], '.2f')} | "
+                     f"{f0(r['output_tokens_per_s'])} | {f0(r['requests_in_progress'])} | "
+                     f"{u(r['queue_time_mean_ms'], '.1f', ' ms')} | {pct(r['peak_kv_usage'])} | "
+                     f"{f1(r['preemptions'])} | {pct(r['prefix_cache_hit_rate'])} |")
+    real = [r for r in rows if r["baseline_at_rate_load"] is not None]
     if real:
-        lines += ["", "**Real traffic at the rate each shortcut called safe** (explain stage).", "",
-                  "| Shortcut | Window | Rate | p99 first token | Mean queue time | Preemptions |",
-                  "|---|---|---|---|---|---|"]
+        lines += ["", "## Real traffic at the rate each shortcut called safe", "",
+                  "The baseline workload, run in full at that rate (the explain stage).", "",
+                  "| Shortcut | Window | Rate sent | Completed req/s | First token p50 | p99 | "
+                  "Per token p50 | Whole answer, mean | Queue time, mean | Peak KV cache use | "
+                  "Preemptions |", "|---|---|---|---|---|---|---|---|---|---|---|"]
         for r in real:
-            secs = lambda ms: None if ms is None else ms / 1000  # noqa: E731
+            g = lambda k: r[f"baseline_at_rate_{k}"]  # noqa: E731
             lines.append(
-                f"| {r['workload']} | {r['window']} | {r['baseline_at_rate_load']:.3g} req/s | "
-                f"{_fmt(secs(r['baseline_at_rate_ttft_p99_ms']), '.1f')} s | "
-                f"{_fmt(secs(r['baseline_at_rate_queue_time_mean_ms']), '.1f')} s | "
-                f"{_fmt(r['baseline_at_rate_preemptions'], '.0f')} |")
+                f"| {r['workload']} | {r['window']} | {g('load'):.3g} req/s | "
+                f"{_fmt(g('achieved_rate'), '.2f')} | {u(secs(g('ttft_p50_ms')), '.1f', ' s')} | "
+                f"{u(secs(g('ttft_p99_ms')), '.1f', ' s')} | {u(g('tpot_p50_ms'), '.0f', ' ms')} | "
+                f"{u(g('latency_mean_s'), '.1f', ' s')} | {u(secs(g('queue_time_mean_ms')), '.1f', ' s')} | "
+                f"{pct(g('peak_kv_usage'))} | {f0(g('preemptions'))} |")
     warned = [r for r in rows if r["warnings"]]
     if warned:
         lines += ["", "**Warnings.** The load generator may have limited these runs, so their "
                   "latency can be wrong: " + ", ".join(
                       f"{r['workload']}/{r['window']} ({r['warnings']})" for r in warned)]
+    lines += ["", "## Every full-length run", "",
+              "Short runs only located the limit and are left out; runs that only lost a "
+              "connection were repeated. Runs stopped early show no server figures, "
+              "because they cover only part of the test. All runs, with every metric, are in `runs.csv`.", "",
+              "| Workload | Window | Run | Verdict | First token p50 | p99 | Per token p50 | "
+              "Completed req/s | Queue time, mean | Preemptions |",
+              "|---|---|---|---|---|---|---|---|---|---|"]
+    for r in sorted((r for r in runs if counts(r, cfg)),
+                    key=lambda r: (WORKLOADS.index(r["workload"]) if r["workload"] in WORKLOADS
+                                   else 99, r["window"], r["full"], r["load"], r["rep"])):
+        verdict = ("stopped early: p99 could no longer pass" if r["stopped_early"] else
+                   "pass" if r["passed"] else "fail: " + ", ".join(r["reasons"]))
+        if r["full"]:
+            verdict += " (explain)"
+        # A run stopped early measured the server for only part of the test.
+        partial = r["stopped_early"]
+        lines.append(f"| {r['workload']} | {r['window']} | {r['run']} | {verdict} | "
+                     f"{u(r.get('ttft_p50_ms'), '.0f', ' ms')} | {u(r.get('ttft_p99_ms'), '.0f', ' ms')} | "
+                     f"{u(r.get('tpot_p50_ms'), '.0f', ' ms')} | {_fmt(r.get('achieved_rate') or None, '.2f')} | "
+                     f"{'-' if partial else u(r.get('queue_time_mean_ms'), '.1f', ' ms')} | "
+                     f"{'-' if partial else f0(r.get('preemptions'))} |")
     lines += ["", *[f"![{m}](charts/{m})" for m in made], ""]
     out.write_text("\n".join(lines))
 
@@ -306,8 +373,18 @@ def build_report(cfg: dict[str, Any], results: str | Path) -> Path:
     if len({(c["fingerprint"], c["synthetic"]) for c in caps.values()}) > 1:
         raise ReportError("capacities come from different settings; do not compare them")
     synthetic = next(iter(caps.values()))["synthetic"]
-    runs = load_runs(cfg, results)
+    every = all_runs(cfg, results)
+    runs: dict[tuple[str, str], list[dict]] = {}
+    for r in every:
+        if counts(r, cfg):  # a retry counts, not the broken run before it
+            runs.setdefault((r["workload"], r["window"]), []).append(r)
     rows = build_rows(cfg, caps, runs)
+    with open(results / "runs.csv", "w", newline="") as f:
+        writer = csv.DictWriter(f, ["synthetic", *RUN_COLUMNS], extrasaction="ignore")
+        writer.writeheader()
+        writer.writerows({"synthetic": synthetic, **r, "counts": counts(r, cfg),
+                          "reasons": " ".join(r["reasons"]),
+                          "warnings": " ".join(r["warnings"])} for r in every)
     with open(results / "summary.csv", "w", newline="") as f:
         fields = ["synthetic", *rows[0]]
         writer = csv.DictWriter(f, fields)
@@ -315,5 +392,5 @@ def build_report(cfg: dict[str, Any], results: str | Path) -> Path:
         writer.writerows({"synthetic": synthetic, **r} for r in rows)
     made = charts(cfg, rows, runs, results / "charts", synthetic)
     path = results / "report.md"
-    write_markdown(cfg, rows, made, path, synthetic)
+    write_markdown(cfg, rows, [r for v in runs.values() for r in v], made, path, synthetic)
     return path
