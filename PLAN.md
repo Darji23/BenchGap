@@ -11,7 +11,8 @@ Goal: measure how far common load-test shortcuts misjudge an LLM server's capaci
 | 5. Explain | Colab L4, then Mac | `benchgap explain`, `benchgap report` | Each gap has a cause backed by data, or is marked unexplained |
 | 6. Publish | Mac | Fill in docs/findings.md and the README result | Someone else can reproduce one result |
 
-Phases 1 and 2 are built. Phases 3 to 6 need GPU time.
+Phases 1 to 5 are done for window w0 (results in docs/findings.md). The other windows and the
+sensitivity stage have not run.
 
 ## Decisions and why
 

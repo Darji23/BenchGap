@@ -46,6 +46,15 @@ def _mean(rows: list[dict], key: str) -> float | None:
     return st.mean(vals) if vals else None
 
 
+def baseline_near(base_runs: list[dict], rate: float) -> list[dict]:
+    """Finished baseline runs at the load closest to `rate`, if within 15% of it."""
+    near = [r for r in base_runs if r["achieved_rate"] and abs(r["load"] / rate - 1) <= 0.15]
+    if not near:
+        return []
+    closest = min(abs(r["load"] - rate) for r in near)
+    return [r for r in near if abs(r["load"] - rate) == closest]
+
+
 def explain(workload: str, error: float, cap: dict, base: dict, base_runs: list[dict],
             tolerance: float) -> str:
     """Name a cause only if the server's own metrics moved in the matching direction."""
@@ -60,12 +69,9 @@ def explain(workload: str, error: float, cap: dict, base: dict, base_runs: list[
             return f"cache hit rate {mine:.0%} vs {ref:.0%} in the baseline"
         return "unexplained: cache hit rate does not match the gap"
     # A, B and C should matter through queueing, so compare queues at a similar rate.
-    rate = cap["capacity_rps"]
-    near = [r for r in base_runs if r["achieved_rate"] and abs(r["load"] / rate - 1) <= 0.15]
-    if not near:
+    ref_runs = baseline_near(base_runs, cap["capacity_rps"])
+    if not ref_runs:
         return "unexplained: no baseline run at a similar request rate"
-    closest = min(abs(r["load"] - rate) for r in near)
-    ref_runs = [r for r in near if abs(r["load"] - rate) == closest]
     mine, ref = _mean(reps, "queue_time_mean_ms"), _mean(ref_runs, "queue_time_mean_ms")
     if mine is None or ref is None:
         return "unexplained: the server reported no queue time"
@@ -93,7 +99,15 @@ def build_rows(cfg, caps, runs) -> list[dict[str, Any]]:
             "prefix_cache_hit_rate": _mean(good, "prefix_cache_hit_rate"),
             "peak_kv_usage": _mean(good, "peak_kv_usage"),
             "preemptions": _mean(good, "preemptions"),
+            # What users would see at this load, beyond the first token.
+            "tpot_p50_ms": _mean(good, "tpot_p50_ms"),
+            "tpot_p99_ms": _mean(good, "tpot_p99_ms"),
+            "latency_mean_s": _mean(good, "latency_mean_s"),
+            "output_tokens_per_s": _mean(good, "output_tokens_per_s"),
             "warnings": " ".join(sorted({w for r in cap["repeats"] for w in r["warnings"]})),
+            # Real traffic at the rate this shortcut called safe (from the explain stage).
+            "baseline_at_rate_load": None, "baseline_at_rate_ttft_p99_ms": None,
+            "baseline_at_rate_queue_time_mean_ms": None, "baseline_at_rate_preemptions": None,
             "error": None, "gpus": None, "gpu_shortfall": None, "monthly_usd_gap": None,
             "cause": "",
         }
@@ -105,6 +119,12 @@ def build_rows(cfg, caps, runs) -> list[dict[str, Any]]:
                 row["gpu_shortfall"] = gpus(rep["example_load_rps"], b) - row["gpus"]
                 row["monthly_usd_gap"] = (row["gpu_shortfall"] * rep["gpu_hourly_usd"]
                                           * HOURS_PER_MONTH)
+                ref = baseline_near(runs.get(("baseline", window), []), c)
+                if workload in ("A", "B", "C") and ref:
+                    row.update(baseline_at_rate_load=ref[0]["load"],
+                               baseline_at_rate_ttft_p99_ms=_mean(ref, "ttft_p99_ms"),
+                               baseline_at_rate_queue_time_mean_ms=_mean(ref, "queue_time_mean_ms"),
+                               baseline_at_rate_preemptions=_mean(ref, "preemptions"))
                 if workload in SHORTCUTS:
                     row["cause"] = explain(workload, row["error"], cap, base,
                                            runs.get(("baseline", window), []),
@@ -249,6 +269,26 @@ def write_markdown(cfg, rows, made, out: Path, synthetic: bool) -> None:
             cap = "below the search range"
         lines.append(f"| {r['workload']} | {r['window']} | {cap} | {_fmt(r['error'], '+.0%')} | "
                      f"{_fmt(r['gpus'], 'd')} | {_fmt(r['gpu_shortfall'], '+d')} | {r['cause']} |")
+    lines += ["", "**Beyond the first token**, at each capacity: time per output token "
+              "(median and p99) and the average time for a whole answer. These are recorded, "
+              "not part of the target.", "",
+              "| Workload | Window | Per token, median | Per token, p99 | Whole answer |",
+              "|---|---|---|---|---|"]
+    for r in rows:
+        lines.append(f"| {r['workload']} | {r['window']} | {_fmt(r['tpot_p50_ms'], '.0f')} ms | "
+                     f"{_fmt(r['tpot_p99_ms'], '.0f')} ms | {_fmt(r['latency_mean_s'], '.1f')} s |")
+    real = [r for r in rows if r["baseline_at_rate_ttft_p99_ms"] is not None]
+    if real:
+        lines += ["", "**Real traffic at the rate each shortcut called safe** (explain stage).", "",
+                  "| Shortcut | Window | Rate | p99 first token | Mean queue time | Preemptions |",
+                  "|---|---|---|---|---|---|"]
+        for r in real:
+            secs = lambda ms: None if ms is None else ms / 1000  # noqa: E731
+            lines.append(
+                f"| {r['workload']} | {r['window']} | {r['baseline_at_rate_load']:.3g} req/s | "
+                f"{_fmt(secs(r['baseline_at_rate_ttft_p99_ms']), '.1f')} s | "
+                f"{_fmt(secs(r['baseline_at_rate_queue_time_mean_ms']), '.1f')} s | "
+                f"{_fmt(r['baseline_at_rate_preemptions'], '.0f')} |")
     warned = [r for r in rows if r["warnings"]]
     if warned:
         lines += ["", "**Warnings.** The load generator may have limited these runs, so their "

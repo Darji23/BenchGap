@@ -6,7 +6,57 @@ Teams load-test an LLM server, then buy GPUs based on the answer. The test is us
 than real traffic, so the answer can be wrong. BenchGap measures how wrong, for five common
 shortcuts, in percent, GPUs and dollars, and uses the server's own metrics to say why.
 
-> **Status:** the code works on a Colab L4. Capacity results are not in yet.
+## Result
+
+One NVIDIA L4, vLLM 0.35.0, Qwen3-4B, 2,000 requests of real
+[BurstGPT](https://github.com/HPMLL/BurstGPT) traffic (window w0). **Capacity** is the highest
+request rate at which 99% of requests get their first token within 1 second.
+
+**Four of the five shortcuts said this GPU can handle more than it can.** With real traffic, it
+handles 1.62 requests/s. A test with a fixed number of users said 2.52.
+
+| Test | What it simplifies | Capacity (req/s) | Error | GPUs for 100 req/s |
+|---|---|---|---|---|
+| **Baseline** | Nothing: real lengths, real timing | **1.62** | - | **62** |
+| A | Every request has the average length | 1.98 | +22% | 51 (11 too few) |
+| B | Requests arrive evenly, no bursts | 1.97 | +22% | 51 (11 too few) |
+| C | Fixed users who wait for each reply | 2.52 | +55% | 40 (22 too few) |
+| D | No shared prompt text | 1.41 | -13% | 72 (10 too many) |
+| E | All prompts cut from the same text | 4.08 | +152% | 25 (37 too few) |
+
+![Error of each shortcut](results/charts/benchmark_error.png)
+
+**What happens if you trust them.** Real traffic, sent at the rate each shortcut called safe:
+
+| Shortcut | Rate it called safe | p99 wait for the first token | Mean queue time | Preemptions |
+|---|---|---|---|---|
+| A | 1.98 req/s | 30.6 s | 5.4 s | 200 |
+| B | 1.97 req/s | 29.1 s | 5.1 s | 203 |
+| C | 2.52 req/s | 82.8 s, and still growing | 23.0 s | 284 |
+
+At its own capacity, the baseline had 14 to 18 preemptions per run. A 22% error is not a
+slightly slower service: past the real limit, requests pile up and waits jump from under 1
+second to about 30.
+
+**Why**, from the server's metrics:
+- **A, B and C** hide the moments when many requests, or long ones, arrive together. In those
+  moments the GPU's memory for requests in progress (KV cache) fills up, vLLM pushes requests
+  out (preemptions), and the queue grows. A and B kept queue times of 2 to 3 ms where real
+  traffic at the same rate queued for over 5 seconds.
+- **C** also lets the load slow down when the server does, so the queue never builds. At its
+  capacity a typical answer streamed 65% slower than in the baseline: 103 against 62 ms per
+  token, 25.7 against 17.3 s per answer.
+- **D and E** change how much prompt text the cache can reuse: 0% and 95% against 19%. E is an
+  extreme case, and its slowest 1% of answers streamed at 232 ms per token against 133.
+
+Example cost at $0.70 per GPU-hour: C's 22 missing GPUs are about $11,200 a month, E's 37 about
+$18,900. Every number here is in [results/report.md](results/report.md) and
+[results/summary.csv](results/summary.csv); details in [docs/findings.md](docs/findings.md).
+
+**How far to trust it.** One GPU, one model and one 2,000-request stretch of traffic. Prompt
+text is random and the 50% prompt sharing is assumed, which matters most for D and E. The
+search stops within 5%, and the final load ran 2 or 3 times, so treat gaps under about 10% as
+noise. Pass or fail looks only at the first token.
 
 ## What it compares
 
@@ -95,10 +145,10 @@ Results are saved to Google Drive after every load test, and finished tests are 
 **If `floor` says `UNREACHABLE` or `TIGHT`,** raise the target with `--ttft-ms` on every
 command. Decide this before the searches, not after.
 
-**Budget.** At 2.3 requests/s with `--repeats 2`, expect about 8 hours for all six searches
-plus `explain`, and about 19 more for the extra runs. Load tests stop early once more than 1%
-of all requests have missed the target, because p99 can no longer pass. Run the baseline
-first: the other searches start from its answer. `estimate --rate` gives a better figure.
+**Budget.** The result above took about 16 GPU hours on a Colab L4, at about 15 to 20 minutes
+per full load test. Load tests stop early once more than 1% of all requests have missed the
+target, because p99 can no longer pass. Run the baseline first: the other searches start from
+its answer. `estimate --rate` predicts the time for another setup.
 
 ### 4. Get the report
 
@@ -146,9 +196,9 @@ limits and other customers' traffic.
 
 ## Limits
 
-One small GPU, one model, random prompt text, assumed prefix sharing, and hours of traffic
-squeezed into minutes. Treat the percentage gaps as the result, not the requests per second.
-More in [docs/findings.md](docs/findings.md).
+One small GPU, one model, one stretch of traffic, random prompt text, assumed prefix sharing,
+and hours of traffic squeezed into minutes. Treat the percentage gaps as the result, not the
+requests per second. More in [docs/findings.md](docs/findings.md).
 
 Related work: [ServeGen](https://arxiv.org/abs/2505.09999) showed that realistic workloads
 matter for provisioning. BenchGap separates the error by cause.
