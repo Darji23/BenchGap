@@ -106,3 +106,8 @@ likely reading, not something isolated by a separate test.
   at Alibaba Cloud and generates realistic ones. It reports avoiding 50% under-provisioning
   compared with naive generation. BenchGap instead separates the error by cause.
 - [BurstGPT](https://arxiv.org/abs/2401.17644) (KDD '25): the trace used here.
+- [Open Versus Closed](https://www.usenix.org/legacy/event/nsdi06/tech/full_papers/schroeder/schroeder_html/index.html)
+  (NSDI '06): why fixed-user and independent-arrival tests disagree. Shortcut C is an LLM
+  example of it.
+- [On Evaluating Performance of LLM Inference Serving Systems](https://arxiv.org/abs/2507.09019)
+  (2025): common mistakes in LLM serving evaluations.

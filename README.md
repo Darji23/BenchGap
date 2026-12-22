@@ -6,6 +6,32 @@ Teams load-test an LLM server, then buy GPUs based on the answer. The test is us
 than real traffic, so the answer can be wrong. BenchGap measures how wrong, for five common
 shortcuts, in percent, GPUs and dollars, and uses the server's own metrics to say why.
 
+## Why this matters
+
+Simplified load tests are useful: they are quick, repeatable and good for comparing hardware.
+The risk is using them to decide how many GPUs to buy.
+
+- **They are used for sizing.** NVIDIA's NIM reference architecture
+  [tests](https://docs.nvidia.com/reference-architectures/nim-llm-runai-vanilla-kubernetes/performance-and-scale-methodology)
+  with a set number of concurrent users and requests of about 2,000 tokens in and 200 out, then
+  uses the results to
+  [size GPUs](https://docs.nvidia.com/enterprise-reference-architectures/nim-llm-runai-vanilla-kubernetes/latest/sizing-guidelines.html)
+  for a first token close to 1,000 ms. That resembles shortcuts A and C below, combined.
+- **They can give the wrong count.** In one production case at Alibaba,
+  [ServeGen](https://arxiv.org/html/2505.09999v2) (NSDI '26) reports that a naive workload led
+  to 12 server instances, 50% too few. A realistic one led to 25, within 4% of the real need.
+- **Fixed-user tests are a known trap.**
+  [Open Versus Closed](https://www.usenix.org/legacy/event/nsdi06/tech/full_papers/schroeder/schroeder_html/index.html)
+  (NSDI '06) found that, at the same load, mean response times can differ by 10 times or more
+  between fixed users and independent arrivals, and warned that capacity planning based on
+  fixed users may underestimate the resources needed.
+- **Researchers call it an anti-pattern.** A
+  [2025 review](https://arxiv.org/abs/2507.09019) of LLM serving evaluations lists relying
+  mainly on a single dataset or synthetic workloads among common mistakes.
+
+These sources show that the practice exists and can go wrong, not how common it is. BenchGap
+adds a breakdown: how much each simplification contributes on its own, and why.
+
 ## Result
 
 One NVIDIA L4, vLLM 0.35.0, Qwen3-4B, 2,000 requests of real
@@ -248,5 +274,4 @@ One small GPU, one model, one stretch of traffic, random prompt text, assumed pr
 and hours of traffic squeezed into minutes. Treat the percentage gaps as the result, not the
 requests per second. More in [docs/findings.md](docs/findings.md).
 
-Related work: [ServeGen](https://arxiv.org/abs/2505.09999) showed that realistic workloads
-matter for provisioning. BenchGap separates the error by cause.
+Related work: see [Why this matters](#why-this-matters) and [docs/findings.md](docs/findings.md).
